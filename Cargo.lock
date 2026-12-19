@@ -108,6 +108,8 @@ version = "0.1.0"
 dependencies = [
  "br_core",
  "godot",
+ "renet",
+ "renet_netcode",
 ]
 
 [[package]]

@@ -186,8 +186,8 @@ pub const DEFAULT_PROTOCOL_ID: u64 = 0x4B41_4442_0000_0001;
 /// 受け付けるログレベル名の一覧。
 const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
-/// 1試合の人数の下限と上限。
-const PLAYERS_RANGE: (u32, u32) = (2, 100);
+/// 1試合の人数の下限と上限。上限は protocol の MAX_PLAYERS（スナップショットの人数上限）と同じ。
+const PLAYERS_RANGE: (u32, u32) = (2, br_core::protocol::MAX_PLAYERS as u32);
 /// 同時接続数の上限の範囲。
 const MAX_CLIENTS_RANGE: (u32, u32) = (1, 10_000);
 /// 同時試合数の範囲。
@@ -490,6 +490,17 @@ mod tests {
         )
         .expect_err("min_humans が試合人数を超える");
         assert!(err.to_string().starts_with("match.min_humans:"));
+    }
+
+    #[test]
+    fn config_rejects_players_above_snapshot_limit() {
+        // 1試合の人数は protocol の MAX_PLAYERS（20）を超えると拒否される（スナップショットに載せきれないため）
+        let err = ServerConfig::from_toml_str("[match]\nplayers_per_match = 21\n")
+            .expect_err("21 人は上限を超える");
+        match err {
+            ConfigError::Invalid { key, .. } => assert_eq!(key, "match.players_per_match"),
+            other => panic!("想定外のエラー: {other:?}"),
+        }
     }
 
     #[test]
