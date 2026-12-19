@@ -72,11 +72,14 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// 性能測定を行う。
+    /// 性能測定を行う（ボットだけの試合を回し、tick 時間を測る）。
     Bench {
-        /// 測定する試合数。
-        #[arg(long, default_value_t = 1)]
+        /// 同時に回す試合数。
+        #[arg(long, default_value_t = 8)]
         matches: u32,
+        /// 1 試合あたりの tick 数。
+        #[arg(long, default_value_t = 600)]
+        ticks: u32,
     },
 }
 
@@ -228,9 +231,9 @@ fn run_server(cfg: &config::ServerConfig) -> ExitCode {
   "処理": [
     "clap で引数を解釈する",
     "keygen・token は run_keygen・run_token に渡す",
-    "check・bench は未実装として終了コード 2 を返す",
+    "bench は bench::run_cli に渡す",
     "サブコマンドなしの場合は設定を読み検査し、ログを初期化してから run_server で試合サーバーを動かす",
-    "check・bench は未実装として終了コード 2 を返す"
+    "check は未実装として終了コード 2 を返す"
   ],
   "戻り値": { "exit": "終了コード。正常終了 0、設定・起動・実行の失敗 1、未実装 2" },
   "エラー": {
@@ -247,7 +250,7 @@ fn main() -> ExitCode {
         Some(Command::Keygen { out }) => run_keygen(&out),
         Some(Command::Token { config, name, ttl }) => run_token(&config, &name, &ttl),
         Some(Command::Check { .. }) => not_implemented("check"),
-        Some(Command::Bench { .. }) => not_implemented("bench"),
+        Some(Command::Bench { matches, ticks }) => bench::run_cli(matches, ticks),
         None => {
             // 起動: 設定を読んで検査し、ログを設定のレベルで初期化する
             let path = cli

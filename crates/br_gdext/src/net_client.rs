@@ -418,6 +418,26 @@ fn to_move_vec(p: [f32; 3]) -> MoveVec {
 
 /*
 {
+  "責務": { "validate_join_name": "参加要求の表示名が空でなく上限以内かを検査する（純粋な検査）" },
+  "処理": ["文字数（chars の数）を数え、0 または MAX_NAME_CHARS 超なら説明文の Err を返す"],
+  "引数": { "name": "表示名（前後の空白は除かない。サーバーの検査と同じ規則）" },
+  "戻り値": { "ok": "問題が無ければ Ok(())。失敗時は理由の文字列" },
+  "補足": ["サーバーの Join::validate と同じ文字数の規則。送る前に弾くために使う"]
+}
+*/
+pub fn validate_join_name(name: &str) -> Result<(), String> {
+    let n = name.chars().count();
+    if n == 0 {
+        return Err("表示名が空です".to_string());
+    }
+    if n > protocol::MAX_NAME_CHARS {
+        return Err(format!("表示名が {} 文字を超えています（{n} 文字）", protocol::MAX_NAME_CHARS));
+    }
+    Ok(())
+}
+
+/*
+{
   "責務": { "redundant_frames": "送る入力の直近 MAX_INPUT_FRAMES 件を新しいものを末尾にして返す" },
   "引数": { "history": "送った入力の履歴（古い順）" },
   "戻り値": "冗長に送る入力（1〜3 件）"
@@ -1076,6 +1096,53 @@ impl BrNetClient {
 
     /*
     {
+      "責務": { "join_server": "表示名を付けて参加要求（ClientMessage::Join）を command チャンネルで送る" },
+      "処理": [
+        "表示名の文字数を検査し、空または上限超えなら送らず false",
+        "接続済みでなければ送らず false（理由は last_error）",
+        "Join（表示名・PROTOCOL_VERSION）を直列化し、command チャンネル（信頼・順序つき）で送る"
+      ],
+      "引数": { "name": "表示名（1〜24 文字）" },
+      "戻り値": { "ok": "送れたら true" },
+      "副作用": { "状態": "送信のパケットが作られる。失敗時は last_error に理由が入る" },
+      "エラー": "未接続・名前の不正・直列化の失敗は説明を残して false を返す（panic しない）",
+      "補足": ["応答（JoinAck）は poll で受け取り、join に入る。参加の受理はそこで分かる"]
+    }
+    */
+    /// 参加要求を送る。
+    #[func]
+    fn join_server(&mut self, name: GString) -> bool {
+        let name = name.to_string();
+        if let Err(msg) = validate_join_name(&name) {
+            self.last_error = msg;
+            return false;
+        }
+        let Some(link) = self.link.as_mut() else {
+            self.last_error = "参加要求を送れません: 未接続です".to_string();
+            return false;
+        };
+        if !link.client.is_connected() {
+            self.last_error = "参加要求を送れません: 接続済みではありません".to_string();
+            return false;
+        }
+        let msg = ClientMessage::Join(protocol::Join {
+            name,
+            protocol_version: protocol::PROTOCOL_VERSION,
+        });
+        match protocol::encode(&msg) {
+            Ok(bytes) => {
+                link.client.send_message(Channel::Command as u8, bytes);
+                true
+            }
+            Err(e) => {
+                self.last_error = format!("参加要求の直列化に失敗しました: {e}");
+                false
+            }
+        }
+    }
+
+    /*
+    {
       "責務": { "get_self_state": "自分の状態を辞書で返す（BrWorld の get_self_state と同じキーを含む）" },
       "戻り値": {
         "state": "キーは pos_x・pos_y・pos_z（予測の表示位置）、yaw・pitch（最後に送った視点）、hp・armor（最新のスナップショット）、alive_count、tick（サーバーの tick）、ack_seq、pending、player_id、connected"
@@ -1437,6 +1504,16 @@ mod tests {
         let others = sample_others(&buf, 1.125, Some(0));
         assert_eq!(others.len(), 1);
         assert_eq!(others[0].id, 2);
+    }
+
+    #[test]
+    fn 参加の表示名は空と上限超えを弾く() {
+        assert!(validate_join_name("").is_err());
+        assert!(validate_join_name("a").is_ok());
+        let max = "あ".repeat(protocol::MAX_NAME_CHARS);
+        assert!(validate_join_name(&max).is_ok());
+        let over = "あ".repeat(protocol::MAX_NAME_CHARS + 1);
+        assert!(validate_join_name(&over).is_err());
     }
 
     #[test]
