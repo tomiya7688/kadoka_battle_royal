@@ -1,0 +1,10 @@
+; Engine configuration file.
+; Godot 4.4.1 で生成・編集する想定。手動編集は最小限にする。
+
+config_version=5
+
+[application]
+
+config/name="Kadoka Battle Royal"
+config/features=PackedStringArray("4.4", "GL Compatibility")
+run/main_scene="res://scenes/main.tscn"
