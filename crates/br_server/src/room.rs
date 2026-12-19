@@ -7,13 +7,13 @@ use std::fmt;
 
 use br_core::match_state::MatchPhase;
 use br_core::protocol::{
-    self, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle, Snapshot, StormState,
-    MAX_INPUT_FRAMES, MAX_NAME_CHARS, MAX_PLAYERS, POS_STEP_M,
+    self, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle, ServerMessage, Snapshot,
+    StormState, MAX_INPUT_FRAMES, MAX_NAME_CHARS, MAX_PLAYERS, POS_STEP_M,
 };
 use br_core::rng::DetRng;
 use br_core::units::{TICK_HZ, TICK_SECONDS};
 use br_core::weapons::WeaponKind;
-use br_core::world::{PlayerInput, StormInfo, World};
+use br_core::world::{PlayerInput, StormInfo, World, WorldEvent};
 use renet::ClientId;
 
 use crate::config::MatchSection;
@@ -201,7 +201,11 @@ struct Member {
     "elapsed_s": "待機中に最初の参加から経過した秒数",
     "player_ids": "World に渡した全プレイヤー ID（人間とボット）",
     "world": "試合の World。開始前は None",
-    "finished": "試合が終わった（次の tick で破棄する）"
+    "finished": "試合が終わった（次の tick で破棄する）",
+    "outbox": "tick で作ったイベントの送信待ち（drain_events で取り出す）",
+    "storm_stage": "直前に見たストームの段階（段階が変わった時に StormEvent を作る）",
+    "placements": "脱落した者の順位（プレイヤー ID → 順位。結果表に使う）",
+    "kills": "撃破数（撃破者のプレイヤー ID → 件数。結果表に使う）"
   }
 }
 */
@@ -218,6 +222,14 @@ struct Room {
     world: Option<World>,
     /// 試合が終わった（次の tick で破棄する）。
     finished: bool,
+    /// tick で作ったイベントの送信待ち（drain_events で取り出す）。
+    outbox: Vec<ServerMessage>,
+    /// 直前に見たストームの段階。
+    storm_stage: Option<u8>,
+    /// 脱落した者の順位（プレイヤー ID → 順位）。
+    placements: BTreeMap<u8, u8>,
+    /// 撃破数（撃破者のプレイヤー ID → 件数）。
+    kills: BTreeMap<u8, u8>,
 }
 
 impl Room {
@@ -237,6 +249,10 @@ impl Room {
             player_ids: Vec::new(),
             world: None,
             finished: false,
+            outbox: Vec::new(),
+            storm_stage: None,
+            placements: BTreeMap::new(),
+            kills: BTreeMap::new(),
         }
     }
 }
@@ -426,7 +442,7 @@ impl RoomManager {
       ],
       "引数": { "dt": "前回からの経過秒数（開始待ちの計時に使う）" },
       "副作用": { "状態": "World が進み、ルームの開始・終了が変わる" },
-      "補足": ["World::take_events の結果は今は捨てる（イベントを送る公開 API を W4-5 で決める）"]
+      "補足": ["World::take_events の結果は変換して outbox に溜める（drain_events で取り出す）。結果になった tick に MatchEvent を 1 回入れる"]
     }
     */
     /// 全ルームを 1 tick 進める。
@@ -453,6 +469,7 @@ impl RoomManager {
                 if ready {
                     match start_world(room.seed, &room.members, &cfg) {
                         Some((world, ids)) => {
+                            room.storm_stage = Some(world.storm_view().stage);
                             room.world = Some(world);
                             room.player_ids = ids;
                         }
@@ -469,16 +486,60 @@ impl RoomManager {
                 .collect();
             if let Some(world) = room.world.as_mut() {
                 world.step(&inputs);
-                // イベントは今は使い道が無いので捨てる（溜め込みを防ぐ）
-                let _ = world.take_events();
+                let events = world.take_events();
+                let alive = world.alive_count();
+                for (victim, placement) in elimination_placements(&events, alive) {
+                    room.placements.insert(id8(victim), placement);
+                }
+                for e in &events {
+                    if let WorldEvent::Eliminated { killer: Some(k), .. } = e {
+                        let count = room.kills.entry(id8(*k)).or_insert(0);
+                        *count = count.saturating_add(1);
+                    }
+                }
+                room.outbox.extend(convert_events(&events, alive));
+
+                // ストームの段階が変わった時だけ StormEvent を作る
+                let storm = world.storm_view();
+                if room.storm_stage != Some(storm.stage) {
+                    if room.storm_stage.is_some() {
+                        room.outbox
+                            .push(ServerMessage::Storm(storm_message(&storm, world.tick())));
+                    }
+                    room.storm_stage = Some(storm.stage);
+                }
+
+                // 結果になった tick に 1 回だけ、勝者と結果表を送る
                 if world.phase() == MatchPhase::Result {
                     room.finished = true;
+                    room.outbox.push(ServerMessage::Match(protocol::MatchEvent {
+                        phase: protocol::MatchPhase::Result,
+                        winner: world.winner().map(id8),
+                        results: result_rows(&room.player_ids, &room.placements, &room.kills),
+                    }));
                 }
             }
         }
         for id in failed {
             self.discard_room(id);
         }
+    }
+
+    /*
+    {
+      "責務": { "drain_events": "ルームの送信待ちイベントを取り出し、空にする" },
+      "引数": { "room_id": "ルームの番号" },
+      "戻り値": { "messages": "起きた順のイベント。ルームが無ければ空" },
+      "副作用": { "状態": "ルームの送信待ちが空になる" },
+      "補足": ["tick の後に 1 回ずつ呼ぶ。試合の終了 tick の分も、次の tick でルームが消える前に取り出せる"]
+    }
+    */
+    /// ルームの送信待ちイベントを取り出す。
+    pub fn drain_events(&mut self, room_id: u32) -> Vec<ServerMessage> {
+        self.rooms
+            .get_mut(&room_id)
+            .map(|r| std::mem::take(&mut r.outbox))
+            .unwrap_or_default()
     }
 
     /*
@@ -727,6 +788,185 @@ fn storm_state(info: &StormInfo) -> StormState {
 
 /*
 {
+  "責務": { "id8": "プレイヤー ID（u32）を protocol の u8 にする" },
+  "引数": { "id": "プレイヤー ID" },
+  "戻り値": { "id8": "u8 に収まれば同じ値。収まらなければ 255（未知の ID として扱う）" }
+}
+*/
+/// プレイヤー ID を u8 にする（範囲外は 255）。
+fn id8(id: u32) -> u8 {
+    u8::try_from(id).unwrap_or(u8::MAX)
+}
+
+/*
+{
+  "責務": { "elimination_placements": "1 tick の脱落の並びから、各脱落者の順位を求める" },
+  "処理": [
+    "脱落の数 k を数える",
+    "i 番目（0 始まり）の脱落者は、その脱落の直前に alive_after + (k - i) 人が生きていたとして、その人数を順位にする",
+    "生存者（勝者を含む）はこの関数では扱わない"
+  ],
+  "引数": { "events": "1 tick で起きたイベント（起きた順）", "alive_after": "この tick の後の生存者数" },
+  "戻り値": { "placements": "(脱落者の ID, 順位) の列（起きた順）" },
+  "補足": ["World は脱落を起きた順に積むので、その並びをそのまま使う"]
+}
+*/
+fn elimination_placements(events: &[WorldEvent], alive_after: usize) -> Vec<(u32, u8)> {
+    let total = events
+        .iter()
+        .filter(|e| matches!(e, WorldEvent::Eliminated { .. }))
+        .count();
+    let mut out = Vec::with_capacity(total);
+    for e in events {
+        if let WorldEvent::Eliminated { victim, .. } = e {
+            // まだ残っている脱落の数を足すと、その脱落の直前の生存者数になる
+            let before = alive_after + (total - out.len());
+            out.push((*victim, u8::try_from(before).unwrap_or(u8::MAX)));
+        }
+    }
+    out
+}
+
+/*
+{
+  "責務": { "hit_message": "World の被弾を protocol の HitEvent にする" },
+  "処理": [
+    "射手と被弾者を u8 にする",
+    "HP 損失を四捨五入して u16 にする（負は 0、範囲超えは u16 の最大で止める）",
+    "部位と方向は WorldEvent に無いので、仮に Body と 0 を入れる（未取得）"
+  ],
+  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失" },
+  "戻り値": { "hit": "HitEvent" },
+  "補足": ["部位と方向は未取得。World が渡すようになったら差し替える（報告事項）"]
+}
+*/
+fn hit_message(shooter: u32, target: u32, damage: f32) -> protocol::HitEvent {
+    protocol::HitEvent {
+        attacker: id8(shooter),
+        victim: id8(target),
+        damage: damage.round().clamp(0.0, f32::from(u16::MAX)) as u16,
+        part: protocol::BodyPart::Body,
+        dir: 0,
+    }
+}
+
+/*
+{
+  "責務": { "kill_message": "撃破を protocol の KillEvent にする" },
+  "引数": { "killer": "撃破者の ID", "victim": "脱落者の ID", "placement": "脱落者の順位" },
+  "戻り値": { "kill": "KillEvent" },
+  "補足": ["使用武器は WorldEvent に無いので、仮に 0 を入れる（未取得・報告事項）"]
+}
+*/
+fn kill_message(killer: u32, victim: u32, placement: u8) -> protocol::KillEvent {
+    protocol::KillEvent {
+        killer: id8(killer),
+        victim: id8(victim),
+        placement,
+        weapon: 0,
+    }
+}
+
+/*
+{
+  "責務": { "convert_events": "1 tick ぶんの World のイベントを、送る形（ServerMessage）へ変える" },
+  "処理": [
+    "Hit は HitEvent にする",
+    "Eliminated は killer が有る時だけ KillEvent にする（順位は elimination_placements で求める）",
+    "Picked は送らない（PickupEvent の拾得物 ID と中身が WorldEvent に無いため）",
+    "起きた順を保つ"
+  ],
+  "引数": { "events": "起きた順のイベント", "alive_after": "この tick の後の生存者数" },
+  "戻り値": { "messages": "送る形のメッセージ（起きた順）" },
+  "補足": ["killer が無い脱落（ストームなど）は KillEvent の型に表せないので送らない（報告事項）"]
+}
+*/
+fn convert_events(events: &[WorldEvent], alive_after: usize) -> Vec<ServerMessage> {
+    let placements = elimination_placements(events, alive_after);
+    let mut next_placement = placements.iter();
+    let mut out = Vec::new();
+    for e in events {
+        match *e {
+            WorldEvent::Hit { shooter, target, damage } => {
+                out.push(ServerMessage::Hit(hit_message(shooter, target, damage)));
+            }
+            WorldEvent::Eliminated { victim, killer } => {
+                // 脱落ごとに順位が 1 つ対応する（elimination_placements と同じ並び）
+                let Some(&(_, placement)) = next_placement.next() else {
+                    continue;
+                };
+                if let Some(k) = killer {
+                    out.push(ServerMessage::Kill(kill_message(k, victim, placement)));
+                }
+            }
+            WorldEvent::Picked { .. } => {}
+        }
+    }
+    out
+}
+
+/*
+{
+  "責務": { "storm_message": "ストームの段階変化を、次の円と縮小開始 tick の StormEvent にする" },
+  "処理": [
+    "段階番号を入れる",
+    "次の円の中心（x・z）と半径を入れる",
+    "縮小開始 tick は今の tick に、次の縮小までの秒数を TICK_HZ で tick 数にして足す"
+  ],
+  "引数": { "info": "World のストームの読み出し", "now_tick": "今の tick 番号" },
+  "戻り値": { "event": "StormEvent" }
+}
+*/
+fn storm_message(info: &StormInfo, now_tick: u64) -> protocol::StormEvent {
+    let shrink_ticks = (info.next_shrink_s * TICK_HZ as f32).round().max(0.0) as u64;
+    protocol::StormEvent {
+        stage: info.stage,
+        center_x: info.next_center[0],
+        center_z: info.next_center[1],
+        radius: info.next_radius,
+        shrink_start_tick: u32::try_from(now_tick.saturating_add(shrink_ticks)).unwrap_or(u32::MAX),
+    }
+}
+
+/*
+{
+  "責務": { "result_rows": "全プレイヤーの結果表の行を作る" },
+  "処理": [
+    "脱落者は記録した順位、生存者（勝者を含む）は順位 1 にする",
+    "撃破数は記録の件数（無ければ 0）",
+    "順位の昇順・同順位は ID の昇順に並べる。MAX_PLAYERS 行まで"
+  ],
+  "引数": {
+    "players": "全プレイヤー ID",
+    "placements": "脱落者の順位（ID の u8 → 順位）",
+    "kills": "撃破数（ID の u8 → 件数）"
+  },
+  "戻り値": { "rows": "結果表の行" }
+}
+*/
+fn result_rows(
+    players: &[u32],
+    placements: &BTreeMap<u8, u8>,
+    kills: &BTreeMap<u8, u8>,
+) -> Vec<protocol::PlacementRow> {
+    let mut rows: Vec<protocol::PlacementRow> = players
+        .iter()
+        .take(MAX_PLAYERS)
+        .map(|&p| {
+            let id = id8(p);
+            protocol::PlacementRow {
+                player_id: id,
+                placement: placements.get(&id).copied().unwrap_or(1),
+                kills: kills.get(&id).copied().unwrap_or(0),
+            }
+        })
+        .collect();
+    rows.sort_by_key(|r| (r.placement, r.player_id));
+    rows
+}
+
+/*
+{
   "責務": { "RoomHost for RoomManager": "server.rs の試合操作口を RoomManager で実装する。接続 ID は renet の ClientId（u64）をそのまま使う" },
   "処理": [
     "join・leave・submit_input・room_of・build_snapshot は同名の inherent メソッドへ渡す（型を trait に合わせて直す）",
@@ -836,6 +1076,18 @@ impl RoomHost for RoomManager {
     /// 接続の所属ルーム番号を返す。
     fn room_of(&self, client: ClientId) -> Option<u32> {
         RoomManager::room_of(self, client)
+    }
+
+    /*
+    {
+      "責務": { "drain_events": "RoomManager の drain_events へ委譲する（送信待ちを取り出す）" },
+      "引数": { "room_id": "ルームの番号" },
+      "戻り値": { "messages": "起きた順のイベント" }
+    }
+    */
+    /// ルームの送信待ちイベントを取り出す。
+    fn drain_events(&mut self, room_id: u32) -> Vec<ServerMessage> {
+        RoomManager::drain_events(self, room_id)
     }
 }
 
@@ -1135,5 +1387,154 @@ mod tests {
         m.tick(1.0 / 60.0);
         assert!(m.build_snapshot(info.room_id).is_none());
         assert_eq!(m.room_of(1), None);
+    }
+
+    /*
+    {
+      "責務": { "room_two_humans_no_input_reaches_result": "人間 2 人・ボットなし・入力なしの試合が、RoomManager だけで Result まで進むかを確かめる（ネットワークは使わない）" },
+      "処理": [
+        "補充しない設定（players_per_match=2、min_humans=2、start_delay_s=0）で 2 人を参加させる",
+        "tick を最大 60 * 800 回まで回し、ルームの finished が立った tick を見つけて eprintln で出す",
+        "終わらなければ、その時点の phase と生存数を assert メッセージに入れて失敗させる"
+      ],
+      "補足": ["World の phase() と alive_count() だけを使い、非公開の状態は読まない"]
+    }
+    */
+    #[test]
+    fn room_two_humans_no_input_reaches_result() {
+        // 人間 2 人・ボットなし・入力なしで、Result まで進むかを RoomManager だけで確かめる
+        let mut m = RoomManager::new(&cfg(2, 1, false, 0, 2));
+        let a = m.join(1, "a").expect("参加できる");
+        m.join(2, "b").expect("参加できる");
+        let room_id = a.room_id;
+        let max_ticks: u32 = 60 * 800;
+
+        let mut finished_at: Option<u32> = None;
+        // 途中で消えたルームの情報（finished を経ずに消えた場合の診断用）
+        let mut vanished = false;
+        for tick in 1..=max_ticks {
+            m.tick(1.0 / 60.0);
+            match m.rooms.get(&room_id) {
+                Some(r) if r.finished => {
+                    finished_at = Some(tick);
+                    break;
+                }
+                Some(_) => {}
+                None => {
+                    vanished = true;
+                    break;
+                }
+            }
+        }
+
+        if let Some(tick) = finished_at {
+            eprintln!("room_two_humans: {tick} tick で試合が終わった");
+            return;
+        }
+
+        // 失敗時の診断: 世界の phase と生存数を取る（ルームが消えていれば未取得）
+        let (phase, alive) = match m.rooms.get(&room_id).and_then(|r| r.world.as_ref()) {
+            Some(w) => (format!("{:?}", w.phase()), w.alive_count()),
+            None => ("World なし".to_string(), 0),
+        };
+        panic!(
+            "{max_ticks} tick 以内に finished にならなかった（ルーム消失: {vanished}、phase: {phase}、生存数: {alive}）"
+        );
+    }
+
+    /*
+    {
+      "責務": { "result_match_event_is_drained_once": "人間 2 人・入力なしの試合を結果まで進め、drain_events で集めた Result の MatchEvent が 1 回だけ出ることを確かめる" },
+      "処理": [
+        "tick のたびに drain_events を呼び、MatchEvent の Result を数える",
+        "finished になった tick で止める（次の tick で破棄されるので、その前に取り出す）"
+      ],
+      "補足": ["ネットワークは使わない。結果表の行数は人数（2 人）と一致する"]
+    }
+    */
+    #[test]
+    fn result_match_event_is_drained_once() {
+        let mut m = RoomManager::new(&cfg(2, 1, false, 0, 2));
+        let a = m.join(1, "a").expect("参加できる");
+        m.join(2, "b").expect("参加できる");
+        let room_id = a.room_id;
+
+        let mut result_events = 0;
+        let mut finished = false;
+        for _ in 0..(60 * 800) {
+            m.tick(1.0 / 60.0);
+            for msg in m.drain_events(room_id) {
+                if let ServerMessage::Match(ev) = msg {
+                    if ev.phase == protocol::MatchPhase::Result {
+                        result_events += 1;
+                        assert_eq!(ev.results.len(), 2, "結果表は人数分の行になる");
+                    }
+                }
+            }
+            if m.rooms.get(&room_id).is_some_and(|r| r.finished) {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished, "結果まで進まなかった");
+        assert_eq!(result_events, 1, "Result の MatchEvent は 1 回だけ出る");
+        // 取り出し済みのルームは空になる
+        assert!(m.drain_events(room_id).is_empty());
+    }
+
+    /*
+    {
+      "責務": { "convert_events_keeps_hit_and_kill": "被弾と撃破の変換が値を落とさず、順位が脱落の直前の生存者数になることを確かめる" },
+      "処理": ["Hit・Kill の各フィールドを確かめる", "killer の無い脱落は KillEvent にしない", "Picked は送らない"]
+    }
+    */
+    #[test]
+    fn convert_events_keeps_hit_and_kill() {
+        let events = [
+            WorldEvent::Hit { shooter: 0, target: 1, damage: 12.4 },
+            WorldEvent::Picked { player: 0, item_id: "ammo" },
+            WorldEvent::Eliminated { victim: 1, killer: Some(0) },
+            WorldEvent::Eliminated { victim: 2, killer: None },
+        ];
+        // この tick の後に 1 人が生存。脱落は 2 人なので、victim 1 の直前は 3 人、victim 2 の直前は 2 人
+        let msgs = convert_events(&events, 1);
+        assert_eq!(msgs.len(), 2, "Hit と killer 有りの Kill だけ送る");
+        assert_eq!(
+            msgs[0],
+            ServerMessage::Hit(protocol::HitEvent {
+                attacker: 0,
+                victim: 1,
+                damage: 12,
+                part: protocol::BodyPart::Body,
+                dir: 0,
+            })
+        );
+        assert_eq!(
+            msgs[1],
+            ServerMessage::Kill(protocol::KillEvent { killer: 0, victim: 1, placement: 3, weapon: 0 })
+        );
+        assert_eq!(elimination_placements(&events, 1), vec![(1, 3), (2, 2)]);
+    }
+
+    /*
+    {
+      "責務": { "result_rows_sorted_by_placement": "結果表が順位の昇順・同順位は ID の昇順になり、撃破数が入ることを確かめる" }
+    }
+    */
+    #[test]
+    fn result_rows_sorted_by_placement() {
+        let mut placements = BTreeMap::new();
+        placements.insert(2u8, 2u8);
+        let mut kills = BTreeMap::new();
+        kills.insert(0u8, 1u8);
+        let rows = result_rows(&[0, 1, 2], &placements, &kills);
+        assert_eq!(
+            rows,
+            vec![
+                protocol::PlacementRow { player_id: 0, placement: 1, kills: 1 },
+                protocol::PlacementRow { player_id: 1, placement: 1, kills: 0 },
+                protocol::PlacementRow { player_id: 2, placement: 2, kills: 0 },
+            ]
+        );
     }
 }

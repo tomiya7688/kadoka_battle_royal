@@ -335,6 +335,8 @@ pub trait RoomHost {
     fn members(&self) -> Vec<ClientId>;
     /// 処理: 接続の所属ルーム番号を返す。引数: `client` 接続 ID。戻り値: 参加中なら番号、なければ None。
     fn room_of(&self, client: ClientId) -> Option<u32>;
+    /// 処理: ルームの送信待ちイベントを取り出し、空にする。引数: `room_id` ルームの番号。戻り値: 起きた順のメッセージ（ルームが無ければ空）。
+    fn drain_events(&mut self, room_id: u32) -> Vec<ServerMessage>;
 }
 
 /*
@@ -434,7 +436,8 @@ fn netcode_config(cfg: &ServerConfig, local: SocketAddr) -> Result<NetcodeConfig
     "stats": "tick 時間の統計",
     "snapshot_every": "スナップショットを送る間隔（tick 数）",
     "tick": "現在の tick 番号",
-    "limits": "検査器を作る時の閾値"
+    "limits": "検査器を作る時の閾値",
+    "player_ids": "接続ごとのプレイヤー ID（JoinAck の値。Hit の宛先を決めるのに使う）"
   },
   "補足": ["副作用は送受信と試合の操作に限る。時計は呼び出し側が渡す"]
 }
@@ -452,6 +455,8 @@ struct Session<H: RoomHost> {
     tick: u64,
     /// 検査器を作る時の閾値。
     limits: ValidateLimits,
+    /// 接続ごとのプレイヤー ID（Hit の宛先を決めるのに使う）。
+    player_ids: BTreeMap<ClientId, u8>,
 }
 
 impl<H: RoomHost> Session<H> {
@@ -466,6 +471,7 @@ impl<H: RoomHost> Session<H> {
             snapshot_every,
             tick: 0,
             limits,
+            player_ids: BTreeMap::new(),
         }
     }
 
@@ -482,6 +488,7 @@ impl<H: RoomHost> Session<H> {
             ServerEvent::ClientDisconnected { client_id, reason } => {
                 info!(client = client_id, reason = ?reason, "切断しました");
                 self.validators.remove(&client_id);
+                self.player_ids.remove(&client_id);
                 self.host.leave(client_id);
             }
         }
@@ -500,6 +507,7 @@ impl<H: RoomHost> Session<H> {
                     }
                     match self.host.join(client, &join.name) {
                         Ok(ack) => {
+                            self.player_ids.insert(client, ack.player_id);
                             send_server_message(server, client, Channel::Event, &ServerMessage::JoinAck(ack));
                             info!(client, room = ?self.host.room_of(client), "参加しました");
                         }
@@ -564,6 +572,7 @@ impl<H: RoomHost> Session<H> {
             self.receive_inputs(server, client, now_s);
         }
         self.host.tick();
+        self.send_room_events(server);
         if self.tick.is_multiple_of(u64::from(self.snapshot_every)) {
             for client in self.host.members() {
                 if let Some(snap) = self.host.build_snapshot(client) {
@@ -573,6 +582,51 @@ impl<H: RoomHost> Session<H> {
         }
         self.tick += 1;
         self.stats.record(tick_start.elapsed());
+    }
+
+    /*
+    {
+      "責務": { "send_room_events": "tick で各ルームに溜まったイベントを取り出し、宛先へ event チャンネルで送る" },
+      "処理": [
+        "参加中の接続をルームごとにまとめる",
+        "各ルームのイベントを起きた順に取り出す",
+        "Hit は射手と被弾者の接続だけに送る。それ以外（Kill・Storm・Match など）はそのルームの全員に送る"
+      ],
+      "引数": { "server": "renet のサーバー" },
+      "戻り値": "なし",
+      "副作用": { "送信": "event チャンネルへ積む（実際の送信は transport.send_packets）" }
+    }
+    */
+    /// ルームのイベントを宛先へ送る。
+    ///
+    /// 引数: `server` renet のサーバー。戻り値: なし。
+    fn send_room_events(&mut self, server: &mut RenetServer) {
+        let mut rooms: BTreeMap<u32, Vec<ClientId>> = BTreeMap::new();
+        for client in self.host.members() {
+            if let Some(room_id) = self.host.room_of(client) {
+                rooms.entry(room_id).or_default().push(client);
+            }
+        }
+        for (room_id, clients) in rooms {
+            for msg in self.host.drain_events(room_id) {
+                let targets: Vec<ClientId> = match &msg {
+                    // 被弾は当事者（射手と被弾者）だけに送る（design.md 6.3）
+                    ServerMessage::Hit(hit) => clients
+                        .iter()
+                        .copied()
+                        .filter(|c| {
+                            self.player_ids
+                                .get(c)
+                                .is_some_and(|p| *p == hit.attacker || *p == hit.victim)
+                        })
+                        .collect(),
+                    _ => clients.clone(),
+                };
+                for client in targets {
+                    send_server_message(server, client, Channel::Event, &msg);
+                }
+            }
+        }
     }
 }
 
@@ -760,6 +814,10 @@ mod tests {
         /// 処理: 参加していれば 1 を返す（テスト用）。引数: 接続 ID。戻り値: 所属番号。
         fn room_of(&self, client: ClientId) -> Option<u32> {
             self.members.contains(&client).then_some(1)
+        }
+        /// 処理: イベントは作らない（テスト用）。引数: ルーム番号。戻り値: 空。
+        fn drain_events(&mut self, _room_id: u32) -> Vec<ServerMessage> {
+            Vec::new()
         }
     }
 
