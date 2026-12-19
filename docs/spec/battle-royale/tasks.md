@@ -39,7 +39,7 @@ W2-1 を先に完了させ、W2-2〜W2-8 は並列に進めます（W2-1 が置�
 ### W2-3 マップ生成と衝突（S）
 - 担当ファイル: `crates/br_core/src/map.rs`、`crates/br_core/src/collision.rs`
 - 完了条件: `generate(seed)` が高さマップ・建物24棟（小12・中8・大4）・木・岩・拾得スポット位置を作る。同じシードで同一、島の端は海。傾斜は約35度以下。`collision` が地形の高さ取得と建物・木・岩との円柱衝突を返す。生成は 100ms 以下（リリース）。
-- 検証コマンド: `cargo test -p br_core map collision`
+- 検証コマンド: `cargo test -p br_core -- map collision`
 
 ### W2-4 移動の物理（S）
 - 担当ファイル: `crates/br_core/src/movement.rs`
@@ -49,12 +49,12 @@ W2-1 を先に完了させ、W2-2〜W2-8 は並列に進めます（W2-1 が置�
 ### W2-5 武器・ダメージ・弾道（H）
 - 担当ファイル: `crates/br_core/src/weapons.rs`、`crates/br_core/src/damage.rs`、`crates/br_core/src/ballistics.rs`
 - 完了条件: 武器4種の定義、拡散（腰撃ち・ADS）、距離減衰（3段階）、ヘッドショット倍率、ショットガンの散弾。防具が先に80%吸収する計算。レイと円柱（身体・頭）、レイと地形・建物の遮蔽判定。
-- 検証コマンド: `cargo test -p br_core weapons damage ballistics`
+- 検証コマンド: `cargo test -p br_core -- weapons damage ballistics`
 
 ### W2-6 ストームと試合状態（H）
 - 担当ファイル: `crates/br_core/src/storm.rs`、`crates/br_core/src/match_state.rs`
 - 完了条件: 6段階の円の計算（中心・半径・待機・縮小・ダメージ毎秒）、円の外判定。試合状態（待機・降下・探索・結果）の遷移、脱落時の順位確定、最後の1人での勝敗。
-- 検証コマンド: `cargo test -p br_core storm match_state`
+- 検証コマンド: `cargo test -p br_core -- storm match_state`
 
 ### W2-7 拾得物の配置と抽選（H）
 - 担当ファイル: `crates/br_core/src/loot.rs`
