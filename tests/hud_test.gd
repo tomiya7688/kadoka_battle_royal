@@ -1,0 +1,147 @@
+# {
+#   "責務": { "HudTest": "HUD とミニマップの純粋計算と状態の取り込みを検査する" },
+#   "処理": [
+#     "ストームの秒数の整形を検査する",
+#     "被弾方向から画面端の位置への変換を検査する",
+#     "apply_state の取り込みと被弾マーカーの消滅を検査する",
+#     "円の点列とワールド座標の変換を検査する"
+#   ],
+#   "補足": ["描画そのものは検査しない。シーンツリーに入れずに生成して検査する"]
+# }
+extends "res://tests/test_case.gd"
+
+# 検査で使う HUD のスクリプト
+const HUD_SCRIPT := preload("res://scripts/ui/hud.gd")
+# 検査で使うミニマップのスクリプト
+const MINIMAP_SCRIPT := preload("res://scripts/ui/minimap.gd")
+
+# {
+#   "責務": { "_near": "2つの実数が誤差の範囲で等しいかを判定する" },
+#   "処理": ["差の絶対値が 0.001 以下なら真を返す"],
+#   "引数": { "a": "比較する値", "b": "比較する値" },
+#   "戻り値": { "same": "誤差の範囲で等しいか" },
+#   "副作用": {}
+# }
+func _near(a: float, b: float) -> bool:
+	return absf(a - b) <= 0.001
+
+# {
+#   "責務": { "test_format_storm_seconds": "ストームの残り秒が m:ss の文字列になることを検査する" },
+#   "処理": [
+#     "65.2 秒は 1:06 になることを検査する",
+#     "0 秒と負の値は 0:00 になることを検査する",
+#     "9 秒は 0:09 になることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_format_storm_seconds() -> void:
+	# 切り上げと 0 埋めを検査する
+	check(HUD_SCRIPT.format_storm_seconds(65.2) == "1:06", "65.2秒は 1:06")
+	check(HUD_SCRIPT.format_storm_seconds(0.0) == "0:00", "0秒は 0:00")
+	check(HUD_SCRIPT.format_storm_seconds(-3.0) == "0:00", "負の値は 0:00")
+	check(HUD_SCRIPT.format_storm_seconds(9.0) == "0:09", "9秒は 0:09")
+
+# {
+#   "責務": { "test_edge_position": "被弾方向の角度から画面端の位置が正しく求まることを検査する" },
+#   "処理": [
+#     "前方（角度 0）は画面の上端の中央になることを検査する",
+#     "右（角度 PI/2）は画面の右端の中央になることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_edge_position() -> void:
+	var screen := Vector2(800, 600)
+	# 前方は上端の中央（余白 50）
+	var up: Vector2 = HUD_SCRIPT.edge_position(0.0, screen, 50.0)
+	check(_near(up.x, 400.0) and _near(up.y, 50.0), "前方は上端の中央")
+	# 右は右端の中央
+	var right: Vector2 = HUD_SCRIPT.edge_position(PI * 0.5, screen, 50.0)
+	check(_near(right.x, 750.0) and _near(right.y, 300.0), "右は右端の中央")
+
+# {
+#   "責務": { "test_apply_state": "辞書の値が HUD のフィールドに入り、無いキーは保たれることを検査する" },
+#   "処理": [
+#     "辞書の値を取り込むことを検査する",
+#     "辞書に無いキーは前の値のままであることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_apply_state() -> void:
+	var hud = HUD_SCRIPT.new()
+	hud.apply_state({"hp": 73, "max_hp": 100, "armor": 40, "ammo_mag": 12, "ammo_reserve": 60, "weapon_name": "assault_rifle", "alive_count": 17, "storm_stage": 2, "storm_next_sec": 42.5})
+	check(hud.hp == 73 and hud.max_hp == 100, "HP を取り込む")
+	check(hud.armor == 40, "防具を取り込む")
+	check(hud.ammo_mag == 12 and hud.ammo_reserve == 60, "弾（弾倉/予備）を取り込む")
+	check(hud.weapon_name == "assault_rifle", "武器名を取り込む")
+	check(hud.alive_count == 17, "生存者数を取り込む")
+	check(hud.storm_stage == 2 and _near(hud.storm_next_sec, 42.5), "ストームを取り込む")
+	# 無いキーは前の値を保つ
+	hud.apply_state({"hp": 50})
+	check(hud.hp == 50 and hud.armor == 40, "無いキーは前の値を保つ")
+	hud.free()
+
+# {
+#   "責務": { "test_hit_marker_expires": "被弾マーカーが表示秒数を過ぎると消えることを検査する" },
+#   "処理": [
+#     "マーカーを1件追加する",
+#     "表示秒数より短い時間では残ることを検査する",
+#     "表示秒数を超えると消えることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_hit_marker_expires() -> void:
+	var hud = HUD_SCRIPT.new()
+	hud.show_hit_from(0.5)
+	check(hud._hits.size() == 1, "マーカーが1件追加される")
+	hud._process(0.4)
+	check(hud._hits.size() == 1, "表示秒数内は残る")
+	hud._process(1.0)
+	check(hud._hits.is_empty(), "表示秒数を過ぎたら消える")
+	hud.free()
+
+# {
+#   "責務": { "test_circle_points": "円の点列が中心と半径を満たすことを検査する" },
+#   "処理": [
+#     "分割数の数だけ点が出ることを検査する",
+#     "全ての点が中心から半径の距離にあることを検査する",
+#     "分割数が小さい時は 3 点に補正されることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_circle_points() -> void:
+	var center := Vector2(10, -5)
+	var pts: PackedVector2Array = MINIMAP_SCRIPT.circle_points(center, 100.0, 64)
+	check(pts.size() == 64, "分割数の点が出る")
+	var all_on_circle := true
+	for p in pts:
+		if not _near(p.distance_to(center), 100.0):
+			all_on_circle = false
+	check(all_on_circle, "全ての点が半径の上にある")
+	check(MINIMAP_SCRIPT.circle_points(center, 1.0, 1).size() == 3, "分割数が小さい時は 3 点")
+
+# {
+#   "責務": { "test_world_to_minimap": "ワールド座標がミニマップの画素座標に正しく変換されることを検査する" },
+#   "処理": [
+#     "原点が画面の中心になることを検査する",
+#     "島の半径の位置が画面の端になることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_world_to_minimap() -> void:
+	var map := Vector2(200, 200)
+	var origin: Vector2 = MINIMAP_SCRIPT.world_to_minimap(Vector2.ZERO, 400.0, map)
+	check(_near(origin.x, 100.0) and _near(origin.y, 100.0), "原点は中心")
+	var edge: Vector2 = MINIMAP_SCRIPT.world_to_minimap(Vector2(400, 0), 400.0, map)
+	check(_near(edge.x, 200.0) and _near(edge.y, 100.0), "島の半径の位置は右端")

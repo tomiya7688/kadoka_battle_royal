@@ -14,4 +14,5 @@ pub mod movement;
 pub mod rng;
 pub mod storm;
 pub mod units;
+pub mod world;
 pub mod weapons;

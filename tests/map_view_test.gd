@@ -1,0 +1,84 @@
+# {
+#   "責務": { "MapViewTest": "地形の格子計算・地形メッシュの生成・拾得物の色対応を検査する" },
+#   "処理": ["MapView と LootView の静的関数を検査する", "Godot の実行環境が無くても動く純粋計算だけを対象にする"],
+#   "補足": ["BrMap は使わない（W3-3 の後に橋渡し試験で扱う）"]
+# }
+extends "res://tests/test_case.gd"
+
+# 地形表示の静的関数を持つスクリプト
+const MapView := preload("res://scripts/game/map_view.gd")
+# 拾得物の表示の静的関数を持つスクリプト
+const LootView := preload("res://scripts/game/loot_view.gd")
+
+# 仕様のアイテムID（14種）
+const ITEM_IDS := [
+	"pistol", "assault_rifle", "shotgun", "sniper",
+	"ammo_pistol", "ammo_rifle", "ammo_shotgun", "ammo_sniper",
+	"bandage", "medkit", "shield_drink", "booster",
+	"armor_light", "armor_heavy",
+]
+
+# {
+#   "責務": { "test_grid_counts": "格子の頂点数とインデックス数が正しく求まることを検査する" },
+#   "処理": ["4×3 の格子で頂点数 12、インデックス数 36 を検査する", "2未満の格子は 0 を検査する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_grid_counts() -> void:
+	check(MapView.grid_vertex_count(4, 3) == 12, "4×3 の頂点数は 12")
+	check(MapView.grid_index_count(4, 3) == 36, "4×3 のインデックス数は 36")
+	check(MapView.grid_vertex_count(0, 3) == 0, "幅 0 の頂点数は 0")
+	check(MapView.grid_index_count(1, 3) == 0, "幅 1 はマスが無いので 0")
+
+# {
+#   "責務": { "test_terrain_mesh_shape": "高さ格子から作った地形メッシュの頂点数とインデックス数を検査する" },
+#   "処理": ["4×3 の高さ格子でメッシュを作る", "頂点数 12・インデックス数 36 の1面になることを検査する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_terrain_mesh_shape() -> void:
+	var heights := PackedFloat32Array()
+	heights.resize(12)
+	heights.fill(1.0)
+	var mesh: ArrayMesh = MapView.build_terrain_mesh(heights, 4, 3, 2.0)
+	check(mesh != null, "地形メッシュが作られる")
+	if mesh == null:
+		return
+	check(mesh.get_surface_count() == 1, "面は1つ")
+	var arrays := mesh.surface_get_arrays(0)
+	check(arrays[Mesh.ARRAY_VERTEX].size() == 12, "頂点数は 12")
+	check(arrays[Mesh.ARRAY_INDEX].size() == 36, "インデックス数は 36")
+
+# {
+#   "責務": { "test_terrain_mesh_rejects_bad_input": "格子の大きさと高さの数が合わないとき null が返ることを検査する" },
+#   "処理": ["高さの数が足りない場合を検査する", "幅が 1 の場合を検査する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_terrain_mesh_rejects_bad_input() -> void:
+	var short := PackedFloat32Array([0.0, 0.0, 0.0])
+	check(MapView.build_terrain_mesh(short, 4, 3, 2.0) == null, "高さの数が足りないと null")
+	var one_wide := PackedFloat32Array([0.0, 0.0])
+	check(MapView.build_terrain_mesh(one_wide, 1, 2, 2.0) == null, "幅 1 は null")
+
+# {
+#   "責務": { "test_loot_colors_cover_all_ids": "仕様の14種のアイテムIDがすべて固有の色を持つことを検査する" },
+#   "処理": ["14種それぞれの色を求める", "未知のIDは灰色の既定色になることを検査する", "同じ色が2種類に割り当たっていないことを検査する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_loot_colors_cover_all_ids() -> void:
+	var seen := {}
+	var all_listed := true
+	for item_id in ITEM_IDS:
+		if not LootView.ITEM_COLORS.has(item_id):
+			all_listed = false
+		var color: Color = LootView.color_for_item(item_id)
+		seen[color.to_html()] = true
+	check(all_listed, "14種すべてが色の表に載っている")
+	check(seen.size() == ITEM_IDS.size(), "14種の色が互いに異なる")
+	check(LootView.color_for_item("unknown_item") == LootView.FALLBACK_COLOR, "未知のIDは既定色")

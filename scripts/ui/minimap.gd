@@ -1,0 +1,163 @@
+# {
+#   "責務": { "Minimap": "島の枠、現在のストームの円と次の円、自分の位置と向きをミニマップに描く" },
+#   "処理": [
+#     "apply_state で受け取った辞書から円の中心・半径と自分の位置・向きを更新する",
+#     "_draw で円を折れ線として描き、自分の位置に向きの線を描く",
+#     "ワールド座標（x, z）をミニマップの画素座標へ変換する"
+#   ],
+#   "フィールド": {
+#     "island_radius": "島の枠の半径（m）",
+#     "storm_center": "現在の安全地帯の中心（x, z の m）",
+#     "storm_radius": "現在の安全地帯の半径（m）",
+#     "next_center": "次の安全地帯の中心（x, z の m）",
+#     "next_radius": "次の安全地帯の半径（m）",
+#     "self_pos": "自分の位置（x, z の m）",
+#     "self_yaw": "自分の向き（ラジアン・0 は前方）"
+#   },
+#   "補足": [
+#     "描画は _draw だけで行い、ゲームの状態は変更しない",
+#     "円の点列と座標変換は static 関数にしてテストできるようにする"
+#   ]
+# }
+extends Control
+
+# 円を折れ線にする時の分割数
+const SEGMENTS := 64
+# 自分の位置を示す点の半径（px）
+const SELF_DOT_RADIUS := 4.0
+
+# 島の枠の半径（m）
+var island_radius := 400.0
+# 現在の安全地帯の中心（x, z の m）
+var storm_center := Vector2.ZERO
+# 現在の安全地帯の半径（m）
+var storm_radius := 400.0
+# 次の安全地帯の中心（x, z の m）
+var next_center := Vector2.ZERO
+# 次の安全地帯の半径（m）
+var next_radius := 400.0
+# 自分の位置（x, z の m）
+var self_pos := Vector2.ZERO
+# 自分の向き（ラジアン・0 は前方）
+var self_yaw := 0.0
+
+# {
+#   "責務": { "apply_state": "自分の状態と円の情報を辞書から更新する" },
+#   "処理": [
+#     "自分の位置（pos_x・pos_z）と向き（yaw）を読む",
+#     "ストームの円（storm_center_x・storm_center_z・storm_radius）を読む",
+#     "次の円（next_center_x・next_center_z・next_radius）と島の半径（island_radius）を読む",
+#     "画面に入っている時だけ再描画を予約する"
+#   ],
+#   "引数": { "state": "辞書。無いキーは現在値を保つ" },
+#   "戻り値": [],
+#   "副作用": { "表示値": "フィールドを更新し、再描画を予約する" }
+# }
+func apply_state(state: Dictionary) -> void:
+	# 自分の位置と向き
+	self_pos = Vector2(float(state.get("pos_x", self_pos.x)), float(state.get("pos_z", self_pos.y)))
+	self_yaw = float(state.get("yaw", self_yaw))
+	# 現在の安全地帯
+	storm_center = Vector2(float(state.get("storm_center_x", storm_center.x)), float(state.get("storm_center_z", storm_center.y)))
+	storm_radius = float(state.get("storm_radius", storm_radius))
+	# 次の安全地帯
+	next_center = Vector2(float(state.get("next_center_x", next_center.x)), float(state.get("next_center_z", next_center.y)))
+	next_radius = float(state.get("next_radius", next_radius))
+	# 島の枠
+	island_radius = float(state.get("island_radius", island_radius))
+	if is_inside_tree():
+		queue_redraw()
+
+# {
+#   "責務": { "circle_points": "中心と半径から、円周上の点の列を作る" },
+#   "処理": [
+#     "分割数を 3 以上に補正する",
+#     "0 から 2PI まで等間隔の角度で円周上の点を求める"
+#   ],
+#   "引数": {
+#     "center": "円の中心",
+#     "radius": "円の半径",
+#     "segments": "分割数（3 未満は 3 とする）"
+#   },
+#   "戻り値": { "points": "円周上の点の配列。最初の点と最後の点は同じ位置ではない（閉じた線は呼び出し側で作る）" },
+#   "副作用": {},
+#   "エラー": { "分割数が小さい": "3 に補正する" }
+# }
+static func circle_points(center: Vector2, radius: float, segments: int) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	var n := maxi(3, segments)
+	for i in range(n):
+		var angle := TAU * float(i) / float(n)
+		points.append(center + Vector2(cos(angle), sin(angle)) * radius)
+	return points
+
+# {
+#   "責務": { "world_to_minimap": "ワールド座標（x, z の m）をミニマップの画素座標へ変換する" },
+#   "処理": [
+#     "島の半径が画面に収まるように倍率を求める",
+#     "原点を画面の中心に置き、倍率を掛けて平行移動する"
+#   ],
+#   "引数": {
+#     "p": "ワールド座標（x = p.x、z = p.y）",
+#     "world_radius": "画面に収める半径（m）",
+#     "map_size": "ミニマップの大きさ（px）"
+#   },
+#   "戻り値": { "pos": "画素座標" },
+#   "副作用": {},
+#   "エラー": { "半径が 0 以下": "極小の値に置き換えて割り算を避ける" }
+# }
+static func world_to_minimap(p: Vector2, world_radius: float, map_size: Vector2) -> Vector2:
+	var half := map_size * 0.5
+	# 短い方の辺に島が収まる倍率
+	var scale := minf(half.x, half.y) / maxf(world_radius, 0.0001)
+	return half + p * scale
+
+# {
+#   "責務": { "_draw": "島の枠・ストームの円・次の円・自分の位置と向きを描く" },
+#   "処理": [
+#     "島の枠を灰色の折れ線で描く",
+#     "現在の安全地帯を白、次の安全地帯を水色の折れ線で描く",
+#     "自分の位置に点と向きの線を描く"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "描画": "Control の表示領域に描く" }
+# }
+func _draw() -> void:
+	var map_size := size
+	var half := map_size * 0.5
+	var scale := minf(half.x, half.y) / maxf(island_radius, 0.0001)
+
+	# 島の枠（閉じるため最初の点を末尾に足す）
+	_draw_ring(half, island_radius * scale, Color(0.6, 0.6, 0.6, 0.8))
+
+	# 現在の安全地帯
+	var storm_px := world_to_minimap(storm_center, island_radius, map_size)
+	_draw_ring(storm_px, storm_radius * scale, Color.WHITE)
+
+	# 次の安全地帯
+	var next_px := world_to_minimap(next_center, island_radius, map_size)
+	_draw_ring(next_px, next_radius * scale, Color(0.4, 0.8, 1.0))
+
+	# 自分の位置と向き
+	var self_px := world_to_minimap(self_pos, island_radius, map_size)
+	draw_circle(self_px, SELF_DOT_RADIUS, Color(1, 0.9, 0.2))
+	var dir := Vector2(sin(self_yaw), -cos(self_yaw))
+	draw_line(self_px, self_px + dir * SELF_DOT_RADIUS * 3.0, Color(1, 0.9, 0.2), 2.0)
+
+# {
+#   "責務": { "_draw_ring": "円周を閉じた折れ線として描く" },
+#   "処理": ["円周上の点を求める", "最初の点を末尾に足して閉じた線を描く"],
+#   "引数": {
+#     "center": "画素座標の中心",
+#     "radius": "画素の半径",
+#     "color": "線の色"
+#   },
+#   "戻り値": [],
+#   "副作用": { "描画": "線を1本描く" }
+# }
+func _draw_ring(center: Vector2, radius: float, color: Color) -> void:
+	var points := circle_points(center, radius, SEGMENTS)
+	# 最初の点を末尾に足して閉じる
+	points.append(points[0])
+	draw_polyline(points, color, 2.0)

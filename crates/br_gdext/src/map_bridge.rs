@@ -1,0 +1,283 @@
+//! map_bridge: Godot へ地形・建物・木・岩・拾得スポットを渡す BrMap の橋渡し（W3-3）。
+//!
+//! 役割: br_core の `Map` を生成し、表示に必要な配列を 1 回の呼び出しでまとめて返す。
+//! 座標の単位はメートル、Y が上。建物・木・岩の位置は「足元の中心」（y は底の高さ）。
+
+use godot::prelude::*;
+
+use br_core::map::{self, Building, Map, BUILDING_HEIGHT, GRID_N};
+use br_core::world::initial_loot_for;
+
+/*
+{
+  "責務": { "BrMap": "1 つのシードのマップを保持し、Godot の配列として渡す" },
+  "フィールド": {
+    "map": "生成済みのマップ。generate の前は None",
+    "seed": "マップを生成したシード（拾得の配置に使う）"
+  },
+  "補足": ["RefCounted。GDScript からは ClassDB.instantiate(\"BrMap\") で作る"]
+}
+*/
+#[derive(GodotClass)]
+#[class(base=RefCounted, init)]
+pub struct BrMap {
+    /// 生成済みのマップ。generate の前は None。
+    map: Option<Map>,
+    /// マップを生成したシード。
+    seed: u64,
+}
+
+#[godot_api]
+impl BrMap {
+    /*
+    {
+      "責務": { "generate": "シードからマップを生成して保持する" },
+      "引数": { "seed": "マップのシード（クライアントとサーバーで同じ値）" },
+      "戻り値": [],
+      "副作用": { "状態": "既存のマップを捨てて生成し直す" }
+    }
+    */
+    /// シードからマップを生成する。
+    #[func]
+    fn generate(&mut self, seed: i64) {
+        self.seed = seed as u64;
+        self.map = Some(map::generate(self.seed));
+    }
+
+    /*
+    {
+      "責務": { "height_grid": "高さ格子を行優先（z が行、x が列）の配列で返す" },
+      "戻り値": { "heights": "GRID_N × GRID_N 個の高さ（m）。マップが無ければ空" }
+    }
+    */
+    /// 高さ格子を返す。
+    #[func]
+    fn height_grid(&self) -> PackedFloat32Array {
+        match &self.map {
+            Some(m) => m.heights.iter().copied().collect(),
+            None => PackedFloat32Array::new(),
+        }
+    }
+
+    /*
+    {
+      "責務": { "grid_width": "高さ格子の列数を返す" },
+      "戻り値": { "width": "列数（マップが無ければ 0）" }
+    }
+    */
+    /// 高さ格子の列数を返す。
+    #[func]
+    fn grid_width(&self) -> i64 {
+        if self.map.is_some() {
+            GRID_N as i64
+        } else {
+            0
+        }
+    }
+
+    /*
+    {
+      "責務": { "grid_depth": "高さ格子の行数を返す" },
+      "戻り値": { "depth": "行数（マップが無ければ 0）" }
+    }
+    */
+    /// 高さ格子の行数を返す。
+    #[func]
+    fn grid_depth(&self) -> i64 {
+        if self.map.is_some() {
+            GRID_N as i64
+        } else {
+            0
+        }
+    }
+
+    /*
+    {
+      "責務": { "buildings": "建物の一覧を position（底の中心）と size（幅・高さ・奥行き）の辞書で返す" },
+      "戻り値": { "buildings": "建物の辞書の配列（マップが無ければ空）" }
+    }
+    */
+    /// 建物の一覧を返す。
+    #[func]
+    fn buildings(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        for b in self.map.iter().flat_map(|m| m.buildings.iter()) {
+            let (pos, size) = building_box(b);
+            let mut dict = VarDictionary::new();
+            dict.set("position", Vector3::new(pos[0], pos[1], pos[2]));
+            dict.set("size", Vector3::new(size[0], size[1], size[2]));
+            out.push(&dict);
+        }
+        out
+    }
+
+    /*
+    {
+      "責務": { "trees": "木の一覧を position（根元の中心）と height（高さ）の辞書で返す" },
+      "戻り値": { "trees": "木の辞書の配列（マップが無ければ空）" }
+    }
+    */
+    /// 木の一覧を返す。
+    #[func]
+    fn trees(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        for t in self.map.iter().flat_map(|m| m.trees.iter()) {
+            let mut dict = VarDictionary::new();
+            dict.set("position", Vector3::new(t.x, t.base, t.z));
+            dict.set("height", f64::from(t.height));
+            out.push(&dict);
+        }
+        out
+    }
+
+    /*
+    {
+      "責務": { "rocks": "岩の一覧を position（根元の中心）と radius（半径）の辞書で返す" },
+      "戻り値": { "rocks": "岩の辞書の配列（マップが無ければ空）" }
+    }
+    */
+    /// 岩の一覧を返す。
+    #[func]
+    fn rocks(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        for r in self.map.iter().flat_map(|m| m.rocks.iter()) {
+            let mut dict = VarDictionary::new();
+            dict.set("position", Vector3::new(r.x, r.base, r.z));
+            dict.set("radius", f64::from(r.radius));
+            out.push(&dict);
+        }
+        out
+    }
+
+    /*
+    {
+      "責務": { "loot_spots": "試合開始時に配置される拾得物を item_id と position の辞書で返す" },
+      "処理": ["シードとマップから initial_loot_for で配置を得る（World::new と同じ結果）", "各拾得物の固定アイテムIDと位置を辞書にする"],
+      "戻り値": { "loot_spots": "拾得物の辞書の配列（マップが無ければ空）" },
+      "補足": ["残っている拾得物は BrWorld.loot_spots で取り出す（こちらは配置時点の一覧）"]
+    }
+    */
+    /// 試合開始時に配置される拾得物の一覧を返す。
+    #[func]
+    fn loot_spots(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        if let Some(m) = self.map.as_ref() {
+            for item in initial_loot_for(self.seed, m) {
+                let mut dict = VarDictionary::new();
+                dict.set("item_id", item.kind.id());
+                dict.set(
+                    "position",
+                    Vector3::new(item.position[0], item.position[1], item.position[2]),
+                );
+                out.push(&dict);
+            }
+        }
+        out
+    }
+}
+
+/*
+{
+  "責務": { "building_box": "建物の底の中心と大きさ（幅・高さ・奥行き）を返す" },
+  "処理": [
+    "位置は (cx, base, cz) とする（底の中心）",
+    "大きさは幅 2×hx、高さ BUILDING_HEIGHT、奥行き 2×hz とする"
+  ],
+  "引数": { "b": "建物" },
+  "戻り値": { "position": "底の中心 [x, y, z]（m）", "size": "大きさ [幅, 高さ, 奥行き]（m）" }
+}
+*/
+pub fn building_box(b: &Building) -> ([f32; 3], [f32; 3]) {
+    (
+        [b.cx, b.base, b.cz],
+        [2.0 * b.hx, BUILDING_HEIGHT, 2.0 * b.hz],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /*
+    {
+      "責務": { "building_box の検査": "大きさが建物の半径の 2 倍になり、位置が底の中心になる" },
+      "処理": ["既知の建物 1 棟を作り、位置と大きさを確かめる"]
+    }
+    */
+    /// 建物の箱の位置と大きさが正しい。
+    #[test]
+    fn building_box_uses_center_and_full_size() {
+        let b = Building {
+            tier: map::BuildingTier::Small,
+            cx: 10.0,
+            cz: -20.0,
+            hx: 4.0,
+            hz: 3.0,
+            base: 1.5,
+            door_side: 0,
+        };
+        let (pos, size) = building_box(&b);
+        assert_eq!(pos, [10.0, 1.5, -20.0]);
+        assert_eq!(size, [8.0, BUILDING_HEIGHT, 6.0]);
+    }
+
+    /*
+    {
+      "責務": { "generate の格子の大きさ": "同じシードの高さ格子は GRID_N の二乗の長さになる" },
+      "処理": ["シード 1 でマップを作り、格子の長さを確かめる", "同じシードでもう一度作り、高さが同じことを確かめる"]
+    }
+    */
+    /// 格子の長さと同じシードでの一致を確かめる。
+    #[test]
+    fn height_grid_has_full_size_and_is_deterministic() {
+        let a = map::generate(1);
+        let b = map::generate(1);
+        assert_eq!(a.heights.len(), GRID_N * GRID_N);
+        assert_eq!(a.heights, b.heights);
+    }
+
+    /*
+    {
+      "責務": { "LootSpot の型確認": "拾得スポットは座標を持つ（テストで型の参照のみ）" },
+      "処理": ["LootSpot を作り、座標が保たれることを確かめる"]
+    }
+    */
+    /// 拾得スポットの座標がそのまま保たれる。
+    #[test]
+    fn loot_spot_keeps_coordinates() {
+        let s = map::LootSpot {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            kind: map::LootSpotKind::Outdoor,
+        };
+        assert_eq!([s.x, s.y, s.z], [1.0, 2.0, 3.0]);
+    }
+
+    /*
+    {
+      "責務": { "Tree・Rock の型確認": "木と岩の根元と寸法を型のまま参照できる" },
+      "処理": ["木と岩を作り、フィールドの値を確かめる"]
+    }
+    */
+    /// 木と岩のフィールドが参照できる。
+    #[test]
+    fn tree_and_rock_fields_are_readable() {
+        let t = map::Tree {
+            x: 0.0,
+            z: 1.0,
+            base: 0.0,
+            radius: 0.4,
+            height: 9.0,
+        };
+        let r = map::Rock {
+            x: 2.0,
+            z: 3.0,
+            base: 0.5,
+            radius: 1.2,
+            height: 2.0,
+        };
+        assert_eq!(t.height, 9.0);
+        assert_eq!((r.x, r.z, r.base, r.radius), (2.0, 3.0, 0.5, 1.2));
+    }
+}
