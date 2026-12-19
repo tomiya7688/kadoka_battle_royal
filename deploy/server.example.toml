@@ -1,0 +1,52 @@
+# br-server の設定ファイル（例）。
+# 値は既定値です。必要な項目だけ書き換えて使ってください。
+# 未知のキーはエラーになります。キーを消すと既定値が使われます。
+
+[server]
+# UDP の待受アドレスとポート。
+bind = "0.0.0.0:7777"
+# トークンに入れる公開アドレス（NAT 越しでは必須）。例: "203.0.113.10:7777"。空なら未設定。
+public_addr = ""
+# 秘密鍵ファイル。`br-server keygen` で作ります。
+key_file = "server.key"
+# クライアント互換番号。版が違うクライアントは接続できません。
+protocol_id = 5422690476589318145
+# 同時接続の最大数（全ルーム合計）。1〜10000。
+max_clients = 100
+
+[match]
+# 1試合の人数（ボット含む）。2〜100。
+players_per_match = 20
+# 同時に開く試合の上限。1〜100。
+max_rooms = 5
+# 不足人数をボットで埋めるか。
+fill_with_bots = true
+# 最初の参加から開始までの待ち秒数。0〜3600。
+start_delay_s = 30
+# 開始に必要な人間の人数。1 以上、players_per_match 以下。
+min_humans = 1
+
+[net]
+# 固定 tick の頻度（Hz）。10〜240。60 以外は非推奨。
+tick_hz = 60
+# スナップショットの送信頻度（Hz）。1 以上、tick_hz 以下。
+snapshot_hz = 20
+# 入力の繰り返し上限（tick 数）。1〜60。
+max_input_buffer = 5
+# 無通信で切断するまでの秒数。1〜600。
+timeout_s = 10
+
+[limits]
+# 違反の累積でその接続を切断する閾値。1〜100000。
+violations_to_kick = 30
+
+[log]
+# ログレベル: error・warn・info・debug・trace。
+level = "info"
+# ログファイルのパス。空なら標準出力のみ。
+file = ""
+
+[auth]
+# secure: 鍵つきトークンで接続を検証する（本番用）。
+# unsecure: 検証しない（LAN 試験用。起動時に警告）。
+mode = "secure"

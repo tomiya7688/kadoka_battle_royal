@@ -11,6 +11,7 @@ pub mod loot;
 pub mod map;
 pub mod match_state;
 pub mod movement;
+pub mod protocol;
 pub mod rng;
 pub mod storm;
 pub mod units;

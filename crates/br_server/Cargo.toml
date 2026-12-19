@@ -1,0 +1,18 @@
+[package]
+name = "br_server"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+br_core = { path = "../br_core" }
+renet = "=2.0.1"
+renet_netcode = "=2.0.1"
+toml = "=1.2.3"
+clap = { version = "=4.6.10", features = ["derive"] }
+tracing = "=0.1.45"
+tracing-subscriber = "=0.3.24"
+ctrlc = "=3.5.4"
+base64 = "=0.23.1"
+serde = { version = "=1.0.230", features = ["derive"] }
