@@ -219,7 +219,7 @@ impl BrWorld {
       "責務": { "take_events": "前回の呼び出し以降に起きたイベントを辞書の配列で取り出す" },
       "戻り値": { "events": "イベントの辞書の配列。type は hit・eliminated・picked のどれか" },
       "副作用": { "状態": "取り出したイベントは World から消える" },
-      "補足": ["hit は shooter・target・damage、eliminated は victim・killer（無ければ -1）、picked は player・item_id を持つ"]
+      "補足": ["hit は shooter・target・damage、eliminated は victim・killer（無ければ -1）、picked は player・item_id・pickup_id を持つ"]
     }
     */
     /// 前回以降のイベントを取り出す。
@@ -346,11 +346,15 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
             dict.set("killer", killer.map_or(-1, i64::from));
         }
         WorldEvent::Picked {
-            player, item_id, ..
+            player,
+            item_id,
+            pickup_id,
+            ..
         } => {
             dict.set("type", "picked");
             dict.set("player", i64::from(player));
             dict.set("item_id", item_id);
+            dict.set("pickup_id", i64::from(pickup_id));
         }
     }
     dict

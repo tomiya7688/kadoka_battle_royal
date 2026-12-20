@@ -751,7 +751,8 @@ fn connection_config() -> ConnectionConfig {
   "責務": { "event_dict": "サーバーのイベントを GameSource と同じ形の辞書にする（内部用）" },
   "処理": [
     "被弾は hit（shooter・target・damage）、撃破は eliminated（victim・killer・placement・weapon）",
-    "拾得は picked（player・item_id）、ストームは storm、試合の状態は match にする",
+    "拾得は picked（player・item_id・pickup_id）、ストームは storm、試合の状態は match にする",
+    "撃破者 255（なし）は -1 にする。picked の item_id は中身が届いた時だけ入り、無ければ -1",
     "スナップショットと参加応答は辞書にしない"
   ],
   "引数": { "msg": "サーバーからのメッセージ" },
@@ -770,14 +771,18 @@ fn event_dict(msg: ServerMessage) -> Option<VarDictionary> {
         ServerMessage::Kill(k) => {
             d.set("type", "eliminated");
             d.set("victim", i64::from(k.victim));
-            d.set("killer", i64::from(k.killer));
+            // 255 は撃破者なし（ストーム・落下・切断）なので、表示側の判定に合わせて -1 にする
+            d.set("killer", if k.killer == 255 { -1 } else { i64::from(k.killer) });
             d.set("placement", i64::from(k.placement));
             d.set("weapon", i64::from(k.weapon));
         }
         ServerMessage::Pickup(p) => {
             d.set("type", "picked");
             d.set("player", i64::from(p.picker));
-            d.set("item_id", i64::from(p.pickup_id));
+            // 拾得物の番号は pickup_id に入れる（表示の箱を探す鍵）
+            d.set("pickup_id", i64::from(p.pickup_id));
+            // 中身は本人にだけ届くので、無ければ -1 にする
+            d.set("item_id", p.contents.map_or(-1, |slot| i64::from(slot.item)));
         }
         ServerMessage::Storm(s) => {
             d.set("type", "storm");

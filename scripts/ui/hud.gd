@@ -191,7 +191,7 @@ func show_kill(victim: int, killer: int, placement: int = -1) -> void:
 # {
 #   "責務": { "apply_event": "試合のイベント1件を HUD に反映し、自分が被弾したかを返す" },
 #   "処理": [
-#     "eliminated なら撃破の表示を出す（キーは victim・killer・placement（任意））",
+#     "eliminated なら撃破の表示を出す（キーは victim・killer。順位は未接続のため渡さず、表示は空）",
 #     "hit なら target が my_id と一致するかを返す（角度は呼び出し側が求めて show_hit_from に渡す）",
 #     "それ以外（picked など）は何もしない"
 #   ],
@@ -201,12 +201,13 @@ func show_kill(victim: int, killer: int, placement: int = -1) -> void:
 #   },
 #   "戻り値": { "hit_on_me": "自分への被弾なら真" },
 #   "副作用": { "_feed": "撃破なら表示を1件追加する" },
-#   "補足": ["被弾の角度は撃った者の位置が必要なため、この関数では求めない"]
+#   "補足": ["被弾の角度は撃った者の位置が必要なため、この関数では求めない", "撃破者が無い時の killer は -1（255 からの変換はブリッジ側で行う）"]
 # }
 func apply_event(ev: Dictionary, my_id: int) -> bool:
 	match String(ev.get("type", "")):
 		"eliminated":
-			show_kill(int(ev.get("victim", -1)), int(ev.get("killer", -1)), int(ev.get("placement", -1)))
+			# 順位は未接続（後続）のため placement は渡さない。-1 のままなら順位の表示は付かない
+			show_kill(int(ev.get("victim", -1)), int(ev.get("killer", -1)))
 		"hit":
 			return int(ev.get("target", -1)) == my_id
 	return false
