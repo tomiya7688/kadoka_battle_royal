@@ -74,7 +74,7 @@ pub struct RawInput {
   ],
   "引数": { "id": "プレイヤーID", "raw": "入力の生の値" },
   "戻り値": { "input": "World::step に渡す入力（pickup は None）" },
-  "補足": ["拾得の対象は nearest_loot_in_range で決め、step で pickup に入れる。ads・reload・weapon_slot・wheel は PlayerInput と World の両方に欄が無い"]
+  "補足": ["拾得の対象は nearest_loot_in_range で決め、step で pickup に入れる。ads・reload・weapon_slot・wheel は未接続。PlayerInput に欄が無いため後続で接続する（World にも欄が無い）"]
 }
 */
 pub fn raw_to_player_input(id: u32, raw: RawInput) -> PlayerInput {
