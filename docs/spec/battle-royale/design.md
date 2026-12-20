@@ -48,11 +48,11 @@
 
 ### 1.3 物理エンジン（Jolt）
 
-- 決定: Godot の 3D 物理エンジンに Jolt Physics（`physics/3d/physics_engine` の値 1）を指定します。Godot 4.4.1 の既定の選択肢（DEFAULT・Jolt Physics・GodotPhysics3D・Dummy）に含まれ、ヘッドレス起動でエラーが出ないことを確認しています。
-- 役割の分担: 判定は `br_core` が行い、Jolt は演出だけに使います。移動・弾道・ダメージ・拾得・ストームはすべて `br_core` の計算が正本です。Jolt の剛体やラグドールは、破片・倒れ方など見た目の演出にだけ使います。
+- 決定: Godot の 3D 物理エンジンに Jolt Physics を指定します（`physics/3d/physics_engine` の値 1）。Godot 4.4.1 の列挙（DEFAULT・Jolt Physics・GodotPhysics3D・Dummy）で、値 1 は Jolt Physics を指します（0 始まりで 2 番目の項目）。ヘッドレスで設定値を読み、この対応を確認済みです。
+- 役割の分担: 判定は `br_core` が行い、Jolt は演出だけに使います。Jolt は剛体・ラグドールなど演出にだけ使い、判定（移動・弾道・ダメージ・拾得・ストーム）は `br_core` で行います。`br_core` の計算が正本です。拾得物の表示は Godot の物理を使いません。
 - 理由: サーバーとクライアントの判定を同じ Rust コードに揃えるため（1.1 参照）。Jolt の物理状態は試合の状態（`state_hash`）に含めず、決定性の対象外とします。
 - 注意: 演出の物理は試合の結果に影響させません。Godot 側で Jolt の剛体を判定に使うと、サーバーとの食い違いが生じます。
-- 確認: 設定は `project.godot` に置きます。値が Godot 4.4.1 の列挙に含まれることを確認済みです。Jolt の実際の起動は、`tools/run_tests.sh` の全試験が通ることで確かめます。
+- 確認: 設定は `project.godot` に置きます。値 1 が Jolt Physics を指すことを、ヘッドレスで設定値を読んで確認済みです。Jolt の実際の起動は、`tools/run_tests.sh` の全試験が通ることで確かめます。
 
 ## 2. 構成と依存方向
 
