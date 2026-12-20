@@ -84,6 +84,8 @@ var _damage_dealt: float = 0.0
 var _self_out_s: float = -1.0
 # 自分が脱落した時の順位（脱落後の生存者数＋1。1位は勝者）。脱落していなければ -1
 var _self_rank: int = -1
+# 試合開始時の参加人数（開始時の生存者数）。読めなければ 0 のまま
+var _entrants: int = 0
 
 # {
 #   "責務": { "set_source": "試合に使う GameSource と出どころの種類を登録する" },
@@ -103,12 +105,17 @@ func set_source(source: Object, mode: String) -> void:
 
 # {
 #   "責務": { "start_match": "試合を降下の段階から始める" },
-#   "処理": ["降下の段階へ進める", "段階変更を通知する"],
+#   "処理": ["参加人数を get_self_state の alive_count から控える（読めなければ 0）", "降下の段階へ進める", "段階変更を通知する"],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
+#   "副作用": { "_entrants": "参加人数を控える", "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
 # }
 func start_match() -> void:
+	# 参加人数（開始時の生存者数）を控える。source が無ければ 0 のまま
+	_entrants = 0
+	if _source != null:
+		var state: Dictionary = _source.call("get_self_state")
+		_entrants = int(state.get("alive_count", 0))
 	# 降下の段階へ移す
 	_set_phase(PHASE_DESCENT)
 
@@ -129,7 +136,7 @@ func begin_search() -> void:
 #     "結果の段階へ移す（PHASE_RESULT。以後 tick は進まない）",
 #     "結果画面があれば、結果を渡して表示する"
 #   ],
-#   "引数": { "result": "result.gd の形の辞書（rank・kills・survived_s・damage_dealt・winner_id）。無いキーは結果画面が未接続として表示する" },
+#   "引数": { "result": "result.gd の形の辞書（self_won・rank・total・kills・survived_s・damage_dealt・winner_id）。無いキーは結果画面が未接続として表示する" },
 #   "戻り値": [],
 #   "副作用": { "_phase": "PHASE_RESULT に変わる", "phase_changed": "シグナルを発火する", "_result_view": "表示させる" }
 # }
@@ -377,19 +384,23 @@ func _match_over() -> bool:
 #     "自分が脱落していれば、脱落時に求めた順位（_self_rank）を入れる（勝者は未確定のため入れない）"
 #   ],
 #   "引数": {},
-#   "戻り値": { "result": "rank（勝った時のみ）・kills・survived_s・damage_dealt・winner_id（勝った時のみ）を持つ辞書" },
+#   "戻り値": { "result": "self_won（自分が勝った時 true、負けた時と不明な時 false）・rank（分かった時のみ）・total（参加人数が分かった時のみ）・kills・survived_s・damage_dealt・winner_id（勝った時のみ）を持つ辞書" },
 #   "副作用": {},
-#   "補足": ["順位は脱落時の生存者数から求める（Rust の placements は GDScript に出ていないため）。勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない"]
+#   "補足": ["順位は脱落時の生存者数から求める（Rust の placements は GDScript に出ていないため）。勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない", "総数は start_match で控えた参加人数を入れる", "勝敗は self_won で渡す（結果画面の「勝利」「敗北」の表示に使う）"]
 # }
 func _build_result() -> Dictionary:
 	var state: Dictionary = _source.call("get_self_state")
 	var won := bool(state.get("alive", false)) and int(state.get("alive_count", 0)) == 1
 	var survived := _self_out_s if _self_out_s >= 0.0 else _match_seconds()
 	var result := {
+		"self_won": won,
 		"kills": _kills,
 		"survived_s": survived,
 		"damage_dealt": int(round(_damage_dealt)),
 	}
+	# 参加人数が分かっていれば総数として入れる
+	if _entrants > 0:
+		result["total"] = _entrants
 	if won:
 		result["rank"] = 1
 		result["winner_id"] = SELF_ID

@@ -7,7 +7,8 @@ extends "res://tests/test_case.gd"
 #     "BrWorld を offline の source として登録し、降下の段階から始める",
 #     "1 フレーム 8 tick 分の時間を _process に渡して進める（1 フレームの step 上限は変えない）",
 #     "結果段階（PHASE_RESULT）に入るまで進め、上限 MAX_TICKS を超えたら失敗にする",
-#     "結果画面が表示されていること、勝者または順位の表示欄が空でないことを検査する",
+#     "結果画面が表示されていること、順位の表示欄に数字があることを検査する（順位は必ず検査する）",
+#     "自分が勝った時（self_won が true）は、勝利の表示であることを検査する。負けた時は敗北の表示であることを検査する",
 #     "結果段階の後に _process を回しても tick が増えないことを検査する"
 #   ],
 #   "補足": [
@@ -57,7 +58,8 @@ func _has_shown_value(text: String) -> bool:
 #     "BrWorld が無ければ失敗にして戻る",
 #     "GameFlow の表示を作って降下から始め、1 フレーム 8 tick 分ずつ _process を回す",
 #     "結果段階に入らず上限 tick に達したら、到達 tick と段階を失敗に記録して戻る",
-#     "結果画面の表示・結果の値・勝者か順位の表示欄の値を検査する",
+#     "結果画面の表示・順位の表示欄の値（数字を含むこと）を必ず検査する",
+#     "self_won が true なら勝利の表示を、false なら敗北の表示を検査する",
 #     "結果後に _process を数フレーム回し、tick が増えないことを検査する"
 #   ],
 #   "引数": {},
@@ -101,9 +103,20 @@ func test_offline_match_reaches_result_screen() -> void:
 	check(screen != null and screen._built, "結果画面の表示欄が作られていない（シーンツリーに入っていない）")
 	if screen != null and screen._built:
 		var rank_text: String = screen._rank_label.text
+		var outcome_text: String = screen._outcome_label.text
 		var winner_text: String = screen._winner_label.text
-		check(_has_shown_value(rank_text) or _has_shown_value(winner_text),
-			"勝者・順位の表示が空（順位: 『%s』・勝者: 『%s』・到達 tick %d）" % [rank_text, winner_text, reached_tick])
+		var self_won := bool(screen._result.get("self_won", false))
+		# 順位は必ず検査する（数字を含むこと。未接続の「-」だけでは不可）
+		check(_has_shown_value(rank_text),
+			"順位の表示が空（順位: 『%s』・到達 tick %d）" % [rank_text, reached_tick])
+		if self_won:
+			# 自分が勝った時だけ、勝者の表示が勝利であることを検査する
+			check(outcome_text == "勝利",
+				"勝った時に勝利と表示されない（結果: 『%s』・勝者: 『%s』・到達 tick %d）" % [outcome_text, winner_text, reached_tick])
+		else:
+			# 負けた時は敗北の表示であることを検査する
+			check(outcome_text == "敗北",
+				"負けた時に敗北と表示されない（結果: 『%s』・順位: 『%s』・到達 tick %d）" % [outcome_text, rank_text, reached_tick])
 
 	# 結果段階の後は、フレームを回しても tick が増えないことを検査する
 	var tick_at_result := int(world.call("tick"))

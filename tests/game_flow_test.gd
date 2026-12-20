@@ -118,6 +118,61 @@ func test_hud_receives_self_state() -> void:
 	flow.free()
 
 # {
+#   "責務": { "test_rank_at_self_out_counts_later_eliminations": "自分の脱落時の順位が、生存者数と後に続く脱落数から正しく求まることを検査する" },
+#   "処理": [
+#     "get_self_state の alive_count を返す最小の source を作り、_source に入れる",
+#     "生存者5人のとき、後に脱落が1件ある位置の順位が 7 になることを検査する（5 + 1 + 1）",
+#     "後に脱落が無い位置の順位が 6 になることを検査する（5 + 0 + 1）",
+#     "生存者が0人の時は 0 を返すことを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "順位が期待と違う時に記録される" }
+# }
+func test_rank_at_self_out_counts_later_eliminations() -> void:
+	# alive_count だけを返す最小の source を GDScript で作る
+	var src_script := GDScript.new()
+	src_script.source_code = "extends RefCounted\nvar alive := 5\nfunc get_self_state() -> Dictionary:\n\treturn {\"alive_count\": alive}\n"
+	src_script.reload()
+	var src = src_script.new()
+	var flow = FLOW_SCRIPT.new()
+	flow._source = src
+	var events := [
+		{"type": "eliminated", "victim": 3, "killer": 1},
+		{"type": "hit", "shooter": 1},
+		{"type": "eliminated", "victim": 4, "killer": 2},
+	]
+	check(int(flow._rank_at_self_out(events, 0)) == 7, "後に脱落が1件あれば順位は 7 になる")
+	check(int(flow._rank_at_self_out(events, 2)) == 6, "後に脱落が無ければ順位は 6 になる")
+	src.alive = 0
+	check(int(flow._rank_at_self_out(events, 0)) == 0, "生存者が0人なら順位は 0 になる")
+	flow.free()
+
+# {
+#   "責務": { "test_result_labels_follow_spec": "結果画面の勝利・順位の表示文字が設計どおりになることを検査する" },
+#   "処理": [
+#     "self_won が true なら勝利、false なら敗北になることを検査する",
+#     "self_won が無く、勝者 ID が自分（0）なら勝利、他なら敗北、null と -1 なら不明（-）になることを検査する",
+#     "順位と参加人数があれば「順位: N/総数 位」、参加人数が無ければ「順位: N 位」、順位が無ければ「順位: -」になることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "表示文字が期待と違う時に記録される" }
+# }
+func test_result_labels_follow_spec() -> void:
+	var result_script = load("res://scripts/ui/result.gd")
+	check(result_script.outcome_text({"self_won": true}) == "勝利", "self_won が true なら勝利と表示する")
+	check(result_script.outcome_text({"self_won": false}) == "敗北", "self_won が false なら敗北と表示する")
+	check(result_script.outcome_text({"winner_id": 0}) == "勝利", "self_won が無く勝者が自分（0）なら勝利と表示する")
+	check(result_script.outcome_text({"winner_id": 1}) == "敗北", "self_won が無く勝者が他（1）なら敗北と表示する")
+	check(result_script.outcome_text({"winner_id": null}) == "-", "勝者が null なら不明（-）と表示する")
+	check(result_script.outcome_text({"winner_id": -1}) == "-", "勝者が -1 なら不明（-）と表示する")
+	check(result_script.outcome_text({}) == "-", "勝敗のキーも勝者も無ければ不明（-）と表示する")
+	check(result_script.rank_text(7, 20) == "順位: 7/20 位", "順位と参加人数があれば N/総数 位と表示する")
+	check(result_script.rank_text(7, 0) == "順位: 7 位", "参加人数が無ければ N 位と表示する")
+	check(result_script.rank_text(0, 20) == "順位: -", "順位が無ければ順位は未接続（-）と表示する")
+
+# {
 #   "責務": { "test_show_result_reaches_result_view": "結果段階の入口 show_result で、結果画面に結果が渡り表示されることを検査する" },
 #   "処理": [
 #     "GameFlow を生成し build_views で結果画面を作る",
