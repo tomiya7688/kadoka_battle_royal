@@ -26,7 +26,7 @@ const SEGMENTS := 64
 # 自分の位置を示す点の半径（px）
 const SELF_DOT_RADIUS := 4.0
 
-# 島の枠の半径（m）
+# 島の枠の半辺（m）
 var island_radius := 400.0
 # 現在の安全地帯の中心（x, z の m）
 var storm_center := Vector2.ZERO
@@ -46,7 +46,7 @@ var self_yaw := 0.0
 #   "処理": [
 #     "自分の位置（pos_x・pos_z）と向き（yaw）を読む",
 #     "ストームの円（storm_center_x・storm_center_z・storm_radius）を読む",
-#     "次の円（next_center_x・next_center_z・next_radius）と島の半径（island_radius）を読む",
+#     "次の円（next_center_x・next_center_z・next_radius）と島の半辺（m・island_radius）を読む",
 #     "画面に入っている時だけ再描画を予約する"
 #   ],
 #   "引数": { "state": "辞書。無いキーは現在値を保つ" },

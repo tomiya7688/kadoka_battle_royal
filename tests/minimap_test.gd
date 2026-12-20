@@ -16,7 +16,7 @@ const Minimap := preload("res://scripts/ui/minimap.gd")
 #     "枠の点列が閉じていて、x と y の幅が等しい正方形になることを検査する"
 #   ],
 #   "引数": {},
-#   "戻り値": [],
+#   "戻り値": {},
 #   "副作用": { "failures": "検査が失敗すると記録される" }
 # }
 func test_island_outline_is_square_inside_view() -> void:
