@@ -1,6 +1,7 @@
 """PreToolUse フック: 実装はサブエージェントに任せる方針を強制する。
   1) 主担当(agent_id なし)がソースコードを Edit / Write / NotebookEdit するのを拒否する
   2) Agent / Task の呼び出しで、使うモデルが決まらないものを拒否する
+  3) 主担当の Agent / Task で sonnet / opus の使用割合が目標を超えるものを拒否する
 拒否は permissionDecision "deny" の JSON を返す。通す時と例外・不正な入力は、何も出力せず終了コード0。
 """
 
@@ -20,6 +21,13 @@ SOURCE_EXTENSIONS = tuple(
 GENERIC_TYPES = (None, "", "general-purpose", "claude")
 # 端末固有の作業用フォルダは配布版では持たない
 SCRATCH_DIR = None
+# 使用割合の台帳。フックと同じ .claude の下の state に置き、追跡しない
+STATE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state", "agent_usage.json")
+MODELS = ("haiku", "sonnet", "opus")
+# 目標の割合。haiku 90% / sonnet 9% / opus 1% のうち、上限を設けるのは sonnet と opus
+RATIO_LIMITS = {"sonnet": 0.09, "opus": 0.01}
+# 台帳が無い時の推定の初期値（実測ではない）
+RATIO_INITIAL = {"haiku": 80, "sonnet": 6, "opus": 1}
 
 EDIT_REASON = (
     "[delegate_impl] 主担当はソースコードを直接編集できません。"
@@ -27,6 +35,10 @@ EDIT_REASON = (
     '設計をまたぐ難所は "implementer-opus" に、対象ファイル・変更内容・検証コマンドを渡して書かせてください。'
     "Bash などで回り込んで書かないでください。"
     '呼び出し例: Agent(subagent_type="implementer", description="…", prompt="対象ファイル: … / 変更内容: … / 検証コマンド: …")'
+)
+RATIO_REASON = (
+    "[delegate_impl] サブエージェントの使用割合の上限を超えるため haiku で呼び直してください。"
+    "基本は haiku で、sonnet と opus は少数に限ります。"
 )
 AGENT_REASON = (
     "[delegate_impl] サブエージェントのモデルが指定されていません。model を指定して呼び直してください。"
@@ -183,6 +195,84 @@ def check_agent(data, tool_input):
 
 
 # {
+#   "責務": {"load_ledger": "使用割合の台帳を読む"},
+#   "処理": ["台帳ファイルが無ければ推定の初期値を返す", "JSON として読み、3つのモデルの件数が 0 以上の整数か確かめる", "読めない・壊れている時は None を返す"],
+#   "引数": {},
+#   "戻り値": {"ledger": "モデル名から件数への辞書。読めない時は None"}
+# }
+def load_ledger():
+    # 台帳が無い時は推定の初期値（実測ではない）を使う
+    if not os.path.exists(STATE_FILE):
+        return dict(RATIO_INITIAL)
+    try:
+        with open(STATE_FILE, encoding="utf-8-sig") as handle:
+            loaded = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    ledger = {}
+    for model in MODELS:
+        count = loaded.get(model)
+        # bool は int の一種なので除外する
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return None
+        ledger[model] = count
+    return ledger
+
+
+# {
+#   "責務": {"save_ledger": "使用割合の台帳を一時ファイル経由で保存する"},
+#   "処理": ["台帳フォルダを作る", "一時ファイルに書き出す", "一時ファイルを台帳ファイルに置き換える"],
+#   "引数": {"ledger": "モデル名から件数への辞書"},
+#   "戻り値": [],
+#   "副作用": {"file": ".claude/state/agent_usage.json を置き換える"}
+# }
+def save_ledger(ledger):
+    folder = os.path.dirname(STATE_FILE)
+    os.makedirs(folder, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(ledger, handle)
+        os.replace(temp_path, STATE_FILE)
+    finally:
+        # 置換に失敗した時に一時ファイルを残さない
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+# {
+#   "責務": {"check_ratio": "規則3(モデル別の使用割合)を判定し、通す時は台帳を1件増やす"},
+#   "処理": ["サブエージェントの呼び出しは通す", "model が haiku/sonnet/opus 以外なら通す(check_agent に任せる)", "台帳を読み、そのモデルを1件足す", "sonnet / opus は足した後の件数が目標を超えたら拒否する", "通す時は台帳を保存する"],
+#   "引数": {"data": "フックの入力全体", "tool_input": "ツールの入力"},
+#   "戻り値": {"reason": "拒否する場合は理由、通す場合は None"},
+#   "副作用": {"ledger": "通す時に .claude/state/agent_usage.json を更新する"},
+#   "補足": "台帳が読めない時は通す。判定は呼び出されたモデルの件数だけで行う"
+# }
+def check_ratio(data, tool_input):
+    if data.get("agent_id"):
+        return None
+    model = tool_input.get("model")
+    if model not in MODELS:
+        return None
+    ledger = load_ledger()
+    if ledger is None:
+        return None
+    ledger[model] += 1
+    # haiku は上限を設けない。sonnet と opus は合計に対する割合で判定する
+    limit = RATIO_LIMITS.get(model)
+    if limit is not None and ledger[model] > limit * sum(ledger.values()):
+        return RATIO_REASON
+    try:
+        save_ledger(ledger)
+    except OSError:
+        # 保存できない時は作業を止めない
+        pass
+    return None
+
+
+# {
 #   "責務": {"main": "フックの入力を読み、拒否する場合だけ JSON を出力する"},
 #   "処理": ["利用者の逃げ道の環境変数を確認する", "利用者側に同じフックがあれば任せる", "stdin を UTF-8 の JSON として読む", "ツールに応じた規則で判定する", "拒否の理由があれば出力する"],
 #   "引数": {},
@@ -206,7 +296,8 @@ def main():
     if tool in EDIT_TOOLS:
         reason = check_edit(data, tool_input)
     elif tool in AGENT_TOOLS:
-        reason = check_agent(data, tool_input)
+        # 使用割合の判定を先に行い、通ったものだけモデル指定を確かめる
+        reason = check_ratio(data, tool_input) or check_agent(data, tool_input)
 
     if reason:
         output = {
