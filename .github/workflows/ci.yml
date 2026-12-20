@@ -22,7 +22,7 @@ env:
   # 上記 zip の SHA256。値はこの環境から取得できなかったため空にしている。
   # 空のままだと検証ステップが失敗する（検証なしの実行を防ぐ fail-closed）。
   # 公式の SHA256SUMS で確認した値を入れてから有効にする。
-  GODOT_SHA256: ""
+  GODOT_SHA256: "d6e382fb531019f85630c1f485a561a0d20c4a2344b6c3847735cfee7da812aa"
 
 jobs:
   check:
