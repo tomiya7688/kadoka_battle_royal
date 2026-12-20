@@ -1,19 +1,23 @@
 # {
-#   "責務": { "GameFlow": "試合の画面遷移（降下→探索→結果→再戦）と GameSource の受け渡しを担う。試合の中身は持たない" },
+#   "責務": { "GameFlow": "試合の画面遷移（降下→探索→結果→再戦）と GameSource の受け渡しを担う。試合の画面（HUD・拾得物）を作り、試合イベントを振り分ける" },
 #   "フィールド": {
 #     "_source": "試合に使う GameSource（BrWorld または BrNetClient）。未設定なら null",
 #     "_phase": "現在の段階（PHASE_* の定数）",
-#     "_mode": "起動時に決めた出どころの種類（offline / online）"
+#     "_mode": "起動時に決めた出どころの種類（offline / online）",
+#     "_hud": "撃破表示などを出す HUD（build_views で作る）",
+#     "_loot_view": "拾得物の箱の表示（build_views で作る）"
 #   },
 #   "処理": [
 #     "main.gd から GameSource と出どころの種類を受け取る",
 #     "降下・探索・結果の段階を順に進める",
 #     "結果の後に再戦、または終了を選べるようにする",
-#     "試合の中身（BrWorld の進行）は後の作業で接続する"
+#     "HUD と LootView を作って子ノードにする（build_views）",
+#     "毎フレーム source の take_events を取り出し、eliminated は HUD へ、picked は LootView へ流す（pump_events・dispatch_event）"
 #   ],
 #   "補足": [
-#     "インターフェースの穴: BrWorld（W3-3）と BrNetClient（W4-8）は未実装のため、_source は null のまま動く",
+#     "インターフェースの穴: BrWorld（W3-3）と BrNetClient（W4-8）は main.gd から null で渡されるため、現状は pump_events が何もしない",
 #     "インターフェースの穴: 降下・探索の終了条件は BrWorld の結果シグナルで決める予定（未接続）",
+#     "未接続: 自分の状態（apply_state）、被弾方向（hit）、初期の拾得物一覧（show_loot）、順位（placement）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -24,6 +28,10 @@ const PHASE_NONE := 0
 const PHASE_DESCENT := 1
 const PHASE_SEARCH := 2
 const PHASE_RESULT := 3
+# HUD のスクリプト（撃破表示などを描く）
+const HUD_SCRIPT := preload("res://scripts/ui/hud.gd")
+# 拾得物の表示のスクリプト
+const LOOT_VIEW_SCRIPT := preload("res://scripts/game/loot_view.gd")
 
 # 画面遷移の通知（描画・HUD・後続の試合本体が接続する）
 signal phase_changed(phase: int)
@@ -36,6 +44,10 @@ var _source: Object = null
 var _phase: int = PHASE_NONE
 # 出どころの種類（offline / online）
 var _mode: String = "offline"
+# 撃破表示などを出す HUD（build_views で作る）
+var _hud: Control = null
+# 拾得物の箱の表示（build_views で作る）
+var _loot_view: Node3D = null
 
 # {
 #   "責務": { "set_source": "試合に使う GameSource と出どころの種類を登録する" },
@@ -145,3 +157,90 @@ func _set_phase(phase: int) -> void:
 		return
 	_phase = phase
 	phase_changed.emit(phase)
+
+# {
+#   "責務": { "_ready": "試合の画面（HUD・拾得物）を作って子ノードにする" },
+#   "処理": ["build_views を呼ぶ"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "子ノード": "HUD を入れた CanvasLayer と LootView を追加する" }
+# }
+func _ready() -> void:
+	build_views()
+
+# {
+#   "責務": { "build_views": "試合の画面に HUD と LootView を作って追加する（作成済みなら何もしない）" },
+#   "処理": [
+#     "_hud が既にあれば何もしない",
+#     "CanvasLayer を作り、その下に画面全体の HUD を置く（マウス入力は通さない）",
+#     "LootView を作って子ノードにする"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "_hud": "HUD を作って保持する", "_loot_view": "LootView を作って保持する", "子ノード": "CanvasLayer と LootView を追加する" }
+# }
+func build_views() -> void:
+	# 2回目以降は作り直さない
+	if _hud != null:
+		return
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	_hud = HUD_SCRIPT.new()
+	# 画面全体を覆い、マウス操作は受け取らない
+	_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_hud)
+	_loot_view = LOOT_VIEW_SCRIPT.new()
+	add_child(_loot_view)
+
+# {
+#   "責務": { "_process": "毎フレーム、試合のイベントを取り出して表示へ振り分ける" },
+#   "処理": ["pump_events を呼ぶ"],
+#   "引数": { "delta": "前フレームからの経過秒（使わない）" },
+#   "戻り値": [],
+#   "副作用": { "HUD・LootView": "振り分けたイベントの分だけ表示が変わる" }
+# }
+func _process(_delta: float) -> void:
+	pump_events()
+
+# {
+#   "責務": { "pump_events": "GameSource の take_events を1回呼び、取り出したイベントを順に振り分ける" },
+#   "処理": [
+#     "_source が無い、または take_events を持たないなら何もしない",
+#     "取り出した各イベントを dispatch_event に渡す"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "HUD・LootView": "イベントに応じて表示を変える", "source": "take_events により取り出したイベントは source から消える" },
+#   "補足": ["take_events は取り出すと消えるため、試合の中でこの関数だけが呼ぶ"]
+# }
+func pump_events() -> void:
+	if _source == null or not _source.has_method("take_events"):
+		return
+	var events: Array = _source.call("take_events")
+	for ev in events:
+		dispatch_event(ev)
+
+# {
+#   "責務": { "dispatch_event": "試合のイベント1件を、担当の表示へ振り分ける" },
+#   "処理": [
+#     "eliminated は HUD の apply_event に渡す（撃破表示）",
+#     "picked は LootView の remove_picked に渡す（拾得物の箱を消す）",
+#     "それ以外（hit など）は何もしない"
+#   ],
+#   "引数": { "ev": "take_events が返したイベントの辞書（type を持つ）" },
+#   "戻り値": [],
+#   "副作用": { "HUD": "撃破なら撃破表示が1件増える", "LootView": "拾われた箱が消える" },
+#   "補足": [
+#     "被弾（hit）は撃った者の位置から方向を求める必要があるため、ここでは振り分けない（未接続）",
+#     "HUD の apply_event に渡す自分の ID は未接続のため -1 とする（hit にしか使わない）"
+#   ]
+# }
+func dispatch_event(ev: Dictionary) -> void:
+	match String(ev.get("type", "")):
+		"eliminated":
+			if _hud != null:
+				_hud.apply_event(ev, -1)
+		"picked":
+			if _loot_view != null:
+				_loot_view.remove_picked(ev)
