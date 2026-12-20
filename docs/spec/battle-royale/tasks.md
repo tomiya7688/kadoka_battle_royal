@@ -259,10 +259,10 @@ W4-1 と W4-2 を先に完了させ、W4-3〜W4-8 は並列に進めます。
 - 検証コマンド: `python3 tools/check_docs.py docs/spec/battle-royale`
 
 ### W6-6 Godot 書き出し設定（H）
-- 実状: 完了（4つのプリセット）。残り: 書き出しの実行確認と、bin/ の共有ライブラリの同梱の確認
+- 実状: 完了（2つのプリセット: Linux・Windows Desktop）。残り: 書き出しの実行確認と、bin/ の共有ライブラリの同梱の確認
 - 担当ファイル: `export_presets.cfg`
 - 完了条件: Linux x86_64 と Windows x86_64 のプリセット。`bin/` の共有ライブラリを同梱する設定を含む。
-- 検証コマンド: `grep -c "^\[preset" export_presets.cfg`
+- 検証コマンド: `grep -c '^\[preset\.[0-9]*\]$' export_presets.cfg`
 
 ### W6-7 リポジトリ README（H）
 - 実状: 完了（README の手順）
