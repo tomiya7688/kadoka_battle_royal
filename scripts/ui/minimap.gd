@@ -6,7 +6,7 @@
 #     "ワールド座標（x, z）をミニマップの画素座標へ変換する"
 #   ],
 #   "フィールド": {
-#     "island_radius": "島の枠の半径（m）",
+#     "island_radius": "島の半辺（m）。島は中心（0,0）の正方形で、一辺は 2 × island_radius（800m 四方なら 400）",
 #     "storm_center": "現在の安全地帯の中心（x, z の m）",
 #     "storm_radius": "現在の安全地帯の半径（m）",
 #     "next_center": "次の安全地帯の中心（x, z の m）",
@@ -92,6 +92,46 @@ static func circle_points(center: Vector2, radius: float, segments: int) -> Pack
 	return points
 
 # {
+#   "責務": { "square_corners": "島の正方形の四隅を、ワールド座標（x, z の m）で求める" },
+#   "処理": [
+#     "半辺 half_side を使い、(-h,-h)・(h,-h)・(h,h)・(-h,h) の順に4点を作る"
+#   ],
+#   "引数": { "half_side": "島の中心から辺までの距離（m）。800m 四方なら 400" },
+#   "戻り値": { "corners": "四隅の配列（4点・順に隣り合う頂点）" },
+#   "副作用": {}
+# }
+static func square_corners(half_side: float) -> PackedVector2Array:
+	var h := half_side
+	return PackedVector2Array([
+		Vector2(-h, -h),
+		Vector2(h, -h),
+		Vector2(h, h),
+		Vector2(-h, h),
+	])
+
+# {
+#   "責務": { "island_outline_px": "島の正方形の枠を、閉じた折れ線の画素座標として求める" },
+#   "処理": [
+#     "square_corners で四隅を求める",
+#     "world_to_minimap で各隅を画素座標へ変換する",
+#     "最初の点を末尾に足して閉じる"
+#   ],
+#   "引数": {
+#     "half_side": "島の半辺（m）",
+#     "map_size": "ミニマップの大きさ（px）"
+#   },
+#   "戻り値": { "points": "枠の画素座標の配列（5点。最初と最後は同じ位置）" },
+#   "副作用": {}
+# }
+static func island_outline_px(half_side: float, map_size: Vector2) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for c in square_corners(half_side):
+		points.append(world_to_minimap(c, half_side, map_size))
+	# 最初の点を末尾に足して閉じる
+	points.append(points[0])
+	return points
+
+# {
 #   "責務": { "world_to_minimap": "ワールド座標（x, z の m）をミニマップの画素座標へ変換する" },
 #   "処理": [
 #     "島の半径が画面に収まるように倍率を求める",
@@ -115,7 +155,7 @@ static func world_to_minimap(p: Vector2, world_radius: float, map_size: Vector2)
 # {
 #   "責務": { "_draw": "島の枠・ストームの円・次の円・自分の位置と向きを描く" },
 #   "処理": [
-#     "島の枠を灰色の折れ線で描く",
+#     "島の正方形の枠を灰色の折れ線で描く（island_outline_px の点列を使う）",
 #     "現在の安全地帯を白、次の安全地帯を水色の折れ線で描く",
 #     "自分の位置に点と向きの線を描く"
 #   ],
@@ -128,8 +168,8 @@ func _draw() -> void:
 	var half := map_size * 0.5
 	var scale := minf(half.x, half.y) / maxf(island_radius, 0.0001)
 
-	# 島の枠（閉じるため最初の点を末尾に足す）
-	_draw_ring(half, island_radius * scale, Color(0.6, 0.6, 0.6, 0.8))
+	# 島の正方形の枠（閉じた折れ線）
+	draw_polyline(island_outline_px(island_radius, map_size), Color(0.6, 0.6, 0.6, 0.8), 2.0)
 
 	# 現在の安全地帯
 	var storm_px := world_to_minimap(storm_center, island_radius, map_size)
