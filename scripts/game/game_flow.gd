@@ -1,22 +1,26 @@
 # {
-#   "責務": { "GameFlow": "試合の画面遷移（降下→探索→結果→再戦）と GameSource の受け渡しを担う。試合の画面（HUD・拾得物）を作り、試合イベントを振り分ける" },
+#   "責務": { "GameFlow": "試合の画面遷移（降下→探索→結果→再戦）と GameSource の受け渡しを担う。試合の画面（HUD・拾得物・入力）を作り、オフラインの試合を 60Hz の tick で進め、試合イベントを振り分ける" },
 #   "フィールド": {
 #     "_source": "試合に使う GameSource（BrWorld または BrNetClient）。未設定なら null",
 #     "_phase": "現在の段階（PHASE_* の定数）",
 #     "_mode": "起動時に決めた出どころの種類（offline / online）",
 #     "_hud": "撃破表示などを出す HUD（build_views で作る）",
-#     "_loot_view": "拾得物の箱の表示（build_views で作る）"
+#     "_loot_view": "拾得物の箱の表示（build_views で作る）",
+#     "_input": "自分の入力を集める PlayerInput（build_views で作る）",
+#     "_tick_acc": "tick に変換しきれていないフレーム時間の蓄積（秒）"
 #   },
 #   "処理": [
 #     "main.gd から GameSource と出どころの種類を受け取る",
 #     "降下・探索・結果の段階を順に進める",
 #     "結果の後に再戦、または終了を選べるようにする",
-#     "HUD と LootView を作って子ノードにする（build_views）",
+#     "HUD・LootView・PlayerInput を作って子ノードにする（build_views）",
+#     "毎フレーム advance_ticks で、offline かつ降下・探索中だけ 60Hz の tick を蓄積分だけ進める",
 #     "毎フレーム source の take_events を取り出し、eliminated は HUD へ、picked は LootView へ流す（pump_events・dispatch_event）"
 #   ],
 #   "補足": [
-#     "インターフェースの穴: BrWorld（W3-3）と BrNetClient（W4-8）は main.gd から null で渡されるため、現状は pump_events が何もしない",
-#     "インターフェースの穴: 降下・探索の終了条件は BrWorld の結果シグナルで決める予定（未接続）",
+#     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）",
+#     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
+#     "未接続: 試合の終了を検知して結果段階へ移す（現状は show_result を呼ぶ者が無い）",
 #     "未接続: 自分の状態（apply_state）、被弾方向（hit）、初期の拾得物一覧（show_loot）、順位（placement）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
@@ -32,6 +36,16 @@ const PHASE_RESULT := 3
 const HUD_SCRIPT := preload("res://scripts/ui/hud.gd")
 # 拾得物の表示のスクリプト
 const LOOT_VIEW_SCRIPT := preload("res://scripts/game/loot_view.gd")
+# 自分の入力を集める PlayerInput のシーン（視点と入力辞書を作る）
+const PLAYER_SCENE := preload("res://scenes/player.tscn")
+# 入力の補助（make_input を静的に使う）
+const PLAYER_INPUT_SCRIPT := preload("res://scripts/game/player_input.gd")
+# 試合の tick の周波数（Hz）。gdext 側の 1 tick と合わせる
+const TICK_HZ := 60
+# 1 tick の長さ（秒）
+const TICK_DT := 1.0 / TICK_HZ
+# 1 フレームに進める tick の上限（重い時に追いつこうとして固まらないため）
+const MAX_TICKS_PER_FRAME := 8
 
 # 画面遷移の通知（描画・HUD・後続の試合本体が接続する）
 signal phase_changed(phase: int)
@@ -48,6 +62,10 @@ var _mode: String = "offline"
 var _hud: Control = null
 # 拾得物の箱の表示（build_views で作る）
 var _loot_view: Node3D = null
+# 自分の入力を集める PlayerInput（build_views で作る）
+var _input: Node = null
+# tick に変換しきれていないフレーム時間の蓄積（秒）
+var _tick_acc: float = 0.0
 
 # {
 #   "責務": { "set_source": "試合に使う GameSource と出どころの種類を登録する" },
@@ -169,15 +187,21 @@ func _ready() -> void:
 	build_views()
 
 # {
-#   "責務": { "build_views": "試合の画面に HUD と LootView を作って追加する（作成済みなら何もしない）" },
+#   "責務": { "build_views": "試合の画面に HUD・LootView・PlayerInput を作って追加する（作成済みなら何もしない）" },
 #   "処理": [
 #     "_hud が既にあれば何もしない",
 #     "CanvasLayer を作り、その下に画面全体の HUD を置く（マウス入力は通さない）",
-#     "LootView を作って子ノードにする"
+#     "LootView を作って子ノードにする",
+#     "player.tscn を読み、PlayerInput を子ノードにする（視点と入力の収集）"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "_hud": "HUD を作って保持する", "_loot_view": "LootView を作って保持する", "子ノード": "CanvasLayer と LootView を追加する" }
+#   "副作用": {
+#     "_hud": "HUD を作って保持する",
+#     "_loot_view": "LootView を作って保持する",
+#     "_input": "PlayerInput を作って保持する",
+#     "子ノード": "CanvasLayer・LootView・PlayerInput を追加する"
+#   }
 # }
 func build_views() -> void:
 	# 2回目以降は作り直さない
@@ -192,15 +216,81 @@ func build_views() -> void:
 	layer.add_child(_hud)
 	_loot_view = LOOT_VIEW_SCRIPT.new()
 	add_child(_loot_view)
+	# 自分の入力と視点を作る（キー・マウスは PlayerInput が溜める）
+	_input = PLAYER_SCENE.instantiate()
+	add_child(_input)
 
 # {
-#   "責務": { "_process": "毎フレーム、試合のイベントを取り出して表示へ振り分ける" },
-#   "処理": ["pump_events を呼ぶ"],
-#   "引数": { "delta": "前フレームからの経過秒（使わない）" },
+#   "責務": { "advance_ticks": "offline の試合を、フレーム時間の蓄積に応じた回数だけ 1 tick ずつ進める" },
+#   "処理": [
+#     "試合を進められない（online・source 無し・step 無し・結果段階など）なら蓄積を捨てて戻る",
+#     "delta を蓄積に足し、TICK_DT 以上の間、1 tick ずつ step を呼ぶ（1 フレーム最大 MAX_TICKS_PER_FRAME 回）",
+#     "1 tick ごとに _read_input で入力辞書を作り、source の step に渡す",
+#     "上限で打ち切ったら、残った蓄積は捨てる（追いつき続けて固まらないため）"
+#   ],
+#   "引数": { "delta": "前フレームからの経過秒" },
 #   "戻り値": [],
-#   "副作用": { "HUD・LootView": "振り分けたイベントの分だけ表示が変わる" }
+#   "副作用": {
+#     "_tick_acc": "蓄積を増減する",
+#     "source": "step により試合が tick 分だけ進む",
+#     "_input": "read_input により視点と溜めた入力を消費する"
+#   },
+#   "補足": ["step の後のイベントは、同じフレームの pump_events で取り出す"]
 # }
-func _process(_delta: float) -> void:
+func advance_ticks(delta: float) -> void:
+	if not _can_step():
+		_tick_acc = 0.0
+		return
+	_tick_acc += delta
+	var steps := 0
+	while _tick_acc >= TICK_DT and steps < MAX_TICKS_PER_FRAME:
+		var input: Dictionary = _read_input(TICK_DT)
+		_source.call("step", input)
+		_tick_acc -= TICK_DT
+		steps += 1
+	# 上限で止まった時は蓄積を捨てる
+	if _tick_acc >= TICK_DT:
+		_tick_acc = 0.0
+
+# {
+#   "責務": { "_can_step": "今のフレームで試合を 1 tick 進めてよいかを判定する" },
+#   "処理": [
+#     "出どころが offline で source があり、step を持つことを確かめる",
+#     "段階が降下中または探索中であることを確かめる（結果段階では進めない）"
+#   ],
+#   "引数": {},
+#   "戻り値": { "ok": "進めてよければ真" },
+#   "副作用": {}
+# }
+func _can_step() -> bool:
+	if _mode != "offline" or _source == null or not _source.has_method("step"):
+		return false
+	return _phase == PHASE_DESCENT or _phase == PHASE_SEARCH
+
+# {
+#   "責務": { "_read_input": "1 tick 分の入力辞書を作る（PlayerInput があれば視点と溜めた入力から、無ければ空の入力から）" },
+#   "処理": [
+#     "_input があれば read_input(delta) の結果を返す",
+#     "無ければ PlayerInput.make_input で、移動・押下の無い入力を作って返す"
+#   ],
+#   "引数": { "delta": "この tick の長さ（秒）" },
+#   "戻り値": { "input": "入力辞書（player_input.gd の make_input の形）" },
+#   "副作用": { "_input": "あれば視点と溜めた入力を消費する" }
+# }
+func _read_input(delta: float) -> Dictionary:
+	if _input != null and _input.has_method("read_input"):
+		return _input.call("read_input", delta)
+	return PLAYER_INPUT_SCRIPT.make_input(Vector2.ZERO, 0.0, 0.0, {}, {}, 0, 0)
+
+# {
+#   "責務": { "_process": "毎フレーム、試合を tick 分だけ進め、試合のイベントを取り出して表示へ振り分ける" },
+#   "処理": ["advance_ticks で試合を進める", "pump_events で取り出したイベントを振り分ける"],
+#   "引数": { "delta": "前フレームからの経過秒" },
+#   "戻り値": [],
+#   "副作用": { "試合": "offline の降下・探索中は tick が進む", "HUD・LootView": "振り分けたイベントの分だけ表示が変わる" }
+# }
+func _process(delta: float) -> void:
+	advance_ticks(delta)
 	pump_events()
 
 # {

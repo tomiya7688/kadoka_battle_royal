@@ -2,7 +2,9 @@
 #   "責務": { "GameFlowTest": "GameFlow が試合イベントを HUD と LootView へ振り分ける配線を検査する" },
 #   "処理": [
 #     "build_views で HUD と LootView が作られることを検査する",
-#     "eliminated のイベントが HUD の撃破表示を1件増やすことを検査する"
+#     "eliminated のイベントが HUD の撃破表示を1件増やすことを検査する",
+#     "offline の BrWorld を降下中に 3.5 tick 分進めると tick が 3 になることを検査する",
+#     "結果段階に入った後は進めても tick が増えないことを検査する"
 #   ],
 #   "補足": ["シーンツリーに入れずに生成して検査する（_ready を通さず build_views を直接呼ぶ）"]
 # }
@@ -29,6 +31,34 @@ func test_eliminated_reaches_hud() -> void:
 	flow.dispatch_event({"type": "eliminated", "victim": 3, "killer": 1})
 	check(flow._hud._feed.size() == 1, "eliminated で撃破表示が1件増える")
 	check(flow._hud._feed[0]["text"] == "P1 → P3 撃破", "撃破表示の文字列が HUD に渡る")
+	flow.free()
+
+# {
+#   "責務": { "test_offline_ticks_advance_until_result": "offline の試合が降下中は蓄積分の tick だけ進み、結果段階に入ると進まないことを検査する" },
+#   "処理": [
+#     "BrWorld を作り、GameFlow に offline の source として登録して降下から始める",
+#     "3.5 tick 分の時間を進め、tick が 3 になることを検査する（端数の 0.5 tick は次に持ち越す）",
+#     "結果段階へ移し、1 秒進めても tick が 3 のままであることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "tick が期待と違う時に記録される" },
+#   "補足": ["BrWorld が ClassDB に無い時は失敗にする（SKIP しない・ビルド済みの前提）"]
+# }
+func test_offline_ticks_advance_until_result() -> void:
+	if not ClassDB.class_exists("BrWorld"):
+		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
+		return
+	var world = ClassDB.instantiate("BrWorld")
+	world.call("start_offline", 12345)
+	var flow = FLOW_SCRIPT.new()
+	flow.set_source(world, "offline")
+	flow.start_match()
+	flow.advance_ticks(3.5 / 60.0)
+	check(int(world.call("tick")) == 3, "降下中に 3.5 tick 分進めても tick が 3 にならない")
+	flow.show_result({})
+	flow.advance_ticks(1.0)
+	check(int(world.call("tick")) == 3, "結果段階に入った後も tick が進んでしまう")
 	flow.free()
 
 # {

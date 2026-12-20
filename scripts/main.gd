@@ -130,7 +130,7 @@ func _start_game() -> void:
 #   "副作用": { "状態": "offline では BrWorld の試合が作られる" },
 #   "補足": [
 #     "OFFLINE_SEED は既存テスト（bridge_test・offline_match_test）と同じ値。本番の seed 決定は未実装",
-#     "BrWorld の step（1 tick 進める）を呼ぶ口はまだ無いため、offline の試合は進まない（未接続）"
+#     "BrWorld の step は GameFlow の advance_ticks が毎フレーム 60Hz の蓄積分だけ呼ぶ（offline のみ）"
 #   ]
 # }
 func make_source(mode: String) -> Object:
