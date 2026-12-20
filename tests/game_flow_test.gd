@@ -87,3 +87,53 @@ func test_make_source_matches_mode() -> void:
 	check(flow._source == offline and flow.get_mode() == "offline", "set_source で source と mode が登録される")
 	flow.free()
 	main_node.free()
+
+# {
+#   "責務": { "test_hud_receives_self_state": "offline の自分の状態（HP・最大 HP）が GameFlow の _refresh_hud で HUD の apply_state に届くことを検査する" },
+#   "処理": [
+#     "BrWorld を作り、GameFlow に offline の source として登録して降下から始める",
+#     "_refresh_hud を呼び、HUD の hp・max_hp が get_self_state の値と一致することを検査する",
+#     "hp が 0 より大きいことを検査する（既定値 0 のまま通らないようにする）"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "HUD の値が期待と違う時に記録される" },
+#   "補足": ["BrWorld が ClassDB に無い時は失敗にする（SKIP しない・ビルド済みの前提）"]
+# }
+func test_hud_receives_self_state() -> void:
+	if not ClassDB.class_exists("BrWorld"):
+		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
+		return
+	var world = ClassDB.instantiate("BrWorld")
+	world.call("start_offline", 12345)
+	var flow = FLOW_SCRIPT.new()
+	flow.build_views()
+	flow.set_source(world, "offline")
+	flow.start_match()
+	flow._refresh_hud()
+	var state: Dictionary = world.call("get_self_state")
+	check(flow._hud.hp == int(state["hp"]), "HUD の HP が自分の状態と一致する")
+	check(flow._hud.max_hp == int(state["max_hp"]), "HUD の最大 HP が自分の状態と一致する")
+	check(flow._hud.hp > 0, "HUD の HP が 0 より大きい（初期値のまま通らない）")
+	flow.free()
+
+# {
+#   "責務": { "test_show_result_reaches_result_view": "結果段階の入口 show_result で、結果画面に結果が渡り表示されることを検査する" },
+#   "処理": [
+#     "GameFlow を生成し build_views で結果画面を作る",
+#     "結果画面は最初は非表示であることを検査する",
+#     "show_result に結果の辞書を渡し、段階が結果になり、結果画面が表示され、値が渡ることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "段階・表示・値のいずれかが期待と違う時に記録される" }
+# }
+func test_show_result_reaches_result_view() -> void:
+	var flow = FLOW_SCRIPT.new()
+	flow.build_views()
+	check(flow._result_view != null and not flow._result_view.visible, "結果画面は作られるが最初は非表示")
+	flow.show_result({"rank": 1, "kills": 2, "winner_id": 0})
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_RESULT, "show_result で結果段階に入る")
+	check(flow._result_view.visible, "結果段階で結果画面が表示される")
+	check(int(flow._result_view._result.get("kills", -1)) == 2, "結果画面に撃破数が渡る")
+	flow.free()

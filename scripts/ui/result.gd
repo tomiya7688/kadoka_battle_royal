@@ -129,7 +129,8 @@ func _refresh() -> void:
 	# 部品がまだ無ければ何もしない
 	if not _built:
 		return
-	_rank_label.text = "順位: %d 位" % int(_result.get("rank", 0))
+	# 順位は未接続の時（キーが無い時）は「-」にする（0 位と誤表示しないため）
+	_rank_label.text = "順位: %d 位" % int(_result["rank"]) if _result.has("rank") else "順位: -"
 	_kills_label.text = "撃破数: %d" % int(_result.get("kills", 0))
 	_survived_label.text = "生存時間: %s" % format_time(float(_result.get("survived_s", 0.0)))
 	_damage_label.text = "与ダメージ: %d" % int(_result.get("damage_dealt", 0))
