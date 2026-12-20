@@ -2,6 +2,7 @@
 #   "責務": { "Main": "起動引数を解釈して GameSource（オフライン/オンライン）を決め、試合の画面を開始する" },
 #   "フィールド": {
 #     "_flow": "試合の流れを管理する GameFlow ノード。開始後に作られる",
+#     "_source": "試合に使う GameSource（BrWorld または BrNetClient）。開始前は null",
 #     "_mode": "offline または online",
 #     "_connect_address": "--connect= で渡された host:port。未指定なら空文字",
 #     "_token_file": "--token-file= で渡された接続トークンのパス。未指定なら空文字"
@@ -20,9 +21,15 @@ extends Node3D
 
 # 試合の画面シーン
 const GAME_SCENE := "res://scenes/game.tscn"
+# オフラインの試合のシード（bridge_test・offline_match_test と同じ値）
+const OFFLINE_SEED := 12345
+# 接続トークンを読む補助（scripts/net/connect.gd）
+const Connect := preload("res://scripts/net/connect.gd")
 
 # 試合の流れを管理するノード（開始後に作る）
 var _flow = null
+# 試合に使う GameSource（BrWorld または BrNetClient）。開始前は null
+var _source: Object = null
 # 出どころの種類（offline / online）
 var _mode: String = "offline"
 # --connect= で渡された接続先（host:port）
@@ -102,7 +109,69 @@ func _start_game() -> void:
 	if not _flow.has_method("set_source"):
 		print("ERROR: game.tscn のルートに game_flow.gd が付いていません")
 		return
-	# GameSource は W3-3 / W4-8 で接続する。今は null を渡す
-	_flow.set_source(null, _mode)
+	# 出どころの種類に合わせて GameSource を作る（offline は BrWorld、online は BrNetClient）
+	_source = make_source(_mode)
+	# オンラインは専用サーバーへの接続を試合の開始前に始める
+	if _mode == "online" and _source != null:
+		_connect_online()
+	_flow.set_source(_source, _mode)
 	print("起動: mode=%s connect=%s" % [_mode, _connect_address])
 	_flow.start_match()
+
+# {
+#   "責務": { "make_source": "出どころの種類から GameSource を作る" },
+#   "処理": [
+#     "offline なら BrWorld を作り、固定シードで試合を始める（start_offline）",
+#     "online なら BrNetClient を作る（接続は _connect_online で行う）",
+#     "それ以外、または拡張が読めなければ null を返す"
+#   ],
+#   "引数": { "mode": "offline または online" },
+#   "戻り値": { "source": "BrWorld・BrNetClient のいずれか。作れなければ null" },
+#   "副作用": { "状態": "offline では BrWorld の試合が作られる" },
+#   "補足": [
+#     "OFFLINE_SEED は既存テスト（bridge_test・offline_match_test）と同じ値。本番の seed 決定は未実装",
+#     "BrWorld の step（1 tick 進める）を呼ぶ口はまだ無いため、offline の試合は進まない（未接続）"
+#   ]
+# }
+func make_source(mode: String) -> Object:
+	if mode == "online":
+		return ClassDB.instantiate("BrNetClient") as Object
+	if mode == "offline":
+		var world = ClassDB.instantiate("BrWorld")
+		if world == null:
+			print("ERROR: BrWorld を作れません（GDExtension の読み込みに失敗した可能性）")
+			return null
+		world.call("start_offline", OFFLINE_SEED)
+		return world
+	return null
+
+# {
+#   "責務": { "_connect_online": "トークンを読み、BrNetClient で専用サーバーへの接続を始める" },
+#   "処理": [
+#     "トークンファイルを読む（Connect.read_token）",
+#     "読めれば _source の connect_server に接続先とトークンを渡す",
+#     "失敗したら理由を表示する（試合は GameSource 無しでは進まないため、表示だけ残す）"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "通信": "接続を始める", "標準出力": "失敗の理由を表示する" }
+# }
+func _connect_online() -> void:
+	var read: Dictionary = Connect.read_token(_token_file)
+	if read["error"] != "":
+		print("ERROR: トークンを読めません: %s" % read["error"])
+		return
+	if not _source.call("connect_server", _connect_address, read["token"]):
+		print("ERROR: 接続を始められません: %s" % _source.call("last_error"))
+
+# {
+#   "責務": { "_process": "オンラインの時だけ BrNetClient の poll を毎フレーム呼び、通信を進める" },
+#   "処理": ["_mode が online で _source があれば poll(delta) を呼ぶ"],
+#   "引数": { "delta": "前フレームからの経過秒" },
+#   "戻り値": [],
+#   "副作用": { "通信": "受信・送信を1フレーム分進める（イベントは GameFlow の take_events が取り出す）" },
+#   "補足": ["オフラインでは何もしない。poll を呼ばないとイベントが届かないため、ここで呼ぶ"]
+# }
+func _process(delta: float) -> void:
+	if _mode == "online" and _source != null:
+		_source.call("poll", delta)

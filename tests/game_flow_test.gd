@@ -30,3 +30,30 @@ func test_eliminated_reaches_hud() -> void:
 	check(flow._hud._feed.size() == 1, "eliminated で撃破表示が1件増える")
 	check(flow._hud._feed[0]["text"] == "P1 → P3 撃破", "撃破表示の文字列が HUD に渡る")
 	flow.free()
+
+# {
+#   "責務": { "test_make_source_matches_mode": "出どころの種類に応じて、main.gd が作る GameSource の型が正しいことを検査する" },
+#   "処理": [
+#     "main.gd を読み、make_source を offline と online で呼ぶ",
+#     "offline は BrWorld、online は BrNetClient になることを検査する",
+#     "不明な種類は null になることを検査する",
+#     "作った source を GameFlow に set_source で登録し、_source に入ることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" },
+#   "補足": ["BrWorld・BrNetClient は GDExtension の型のため、ClassDB が無い環境では失敗として出る"]
+# }
+func test_make_source_matches_mode() -> void:
+	var main_script = load("res://scripts/main.gd")
+	var main_node = main_script.new()
+	var offline = main_node.make_source("offline")
+	check(offline != null and offline.get_class() == "BrWorld", "offline の source は BrWorld になる")
+	var online = main_node.make_source("online")
+	check(online != null and online.get_class() == "BrNetClient", "online の source は BrNetClient になる")
+	check(main_node.make_source("unknown") == null, "不明な mode の source は null になる")
+	var flow = FLOW_SCRIPT.new()
+	flow.set_source(offline, "offline")
+	check(flow._source == offline and flow.get_mode() == "offline", "set_source で source と mode が登録される")
+	flow.free()
+	main_node.free()
