@@ -1,4 +1,11 @@
-name: Documentation and data validation
+# CI（push と pull_request で実行）。
+# 構成:
+#   check          文書・データの検査（UTF-8 / 設計書 / リンク）。既存の検査を維持する。
+#   test-linux     cargo test・clippy、Godot 4.4.1 headless の試験、2 プロセス統合試験。
+#   test-windows   cargo test・clippy のみ（Godot の試験は Linux だけで行う）。
+# 注意: 秘密情報（トークン・鍵）は置かない。Godot の取得値は公開のリリース資産と SHA256 だけを使う。
+
+name: CI
 
 on:
   push:
@@ -7,10 +14,21 @@ on:
 permissions:
   contents: read
 
+env:
+  # 固定バージョン（Godot 4.4.1 stable。gdext 0.5.6 の api-4-4 と合わせる）
+  GODOT_VERSION: "4.4.1"
+  # 公式リリースの Linux 版 zip。バージョンを変える時は SHA256 も必ず更新する。
+  GODOT_URL: "https://github.com/godotengine/godot/releases/download/4.4.1-stable/Godot_v4.4.1-stable_linux.x86_64.zip"
+  # 上記 zip の SHA256。値はこの環境から取得できなかったため空にしている。
+  # 空のままだと検証ステップが失敗する（検証なしの実行を防ぐ fail-closed）。
+  # 公式の SHA256SUMS で確認した値を入れてから有効にする。
+  GODOT_SHA256: ""
+
 jobs:
   check:
+    # 文書・データの検査。既存の UTF-8 検査を残し、設計書の検査を追加する。
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Validate UTF-8 Markdown and JSON files
@@ -42,3 +60,71 @@ jobs:
               print("\n".join(failures), file=sys.stderr)
               sys.exit(1)
           PY
+      # 設計書の検査（構造・目次・要約）。対象は battle-royale 配下に限る。
+      # 理由: docs 全体には既知のリンク切れがあり、全体を対象にすると既存の問題で必ず失敗するため。
+      - name: Check design docs (battle-royale)
+        run: python3 tools/check_docs.py docs/spec/battle-royale
+      # リンク検査も battle-royale 配下に限る（上と同じ理由）。
+      # check_links.py は文書を明示的に渡す形式なので、find で一覧を作って渡す。
+      - name: Check links (battle-royale)
+        run: |
+          mapfile -t docs < <(find docs/spec/battle-royale -name '*.md' | sort)
+          python3 tools/check_links.py "${docs[@]}"
+
+  test-linux:
+    # Linux の Rust 試験と Godot 試験。
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (stable, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Run cargo test
+        run: cargo test --workspace
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # 拡張（libbr_gdext.so）を bin/ に作る。Godot の試験はこれを読み込む。
+      - name: Build GDExtension
+        run: bash tools/build_ext.sh
+      # 固定バージョンの Godot を公式 URL から取得し、SHA256 を検証する。
+      - name: Download Godot 4.4.1 (headless)
+        run: |
+          set -eu
+          if [ -z "${GODOT_SHA256}" ]; then
+            echo "GODOT_SHA256 が空です。公式の SHA256 を設定してください。" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/godot"
+          curl --fail --location --silent --show-error -o "$RUNNER_TEMP/godot/godot.zip" "$GODOT_URL"
+          echo "${GODOT_SHA256}  $RUNNER_TEMP/godot/godot.zip" | sha256sum --check -
+          unzip -o "$RUNNER_TEMP/godot/godot.zip" -d "$RUNNER_TEMP/godot"
+          chmod +x "$RUNNER_TEMP/godot/Godot_v4.4.1-stable_linux.x86_64"
+          echo "GODOT_BIN=$RUNNER_TEMP/godot/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Run Godot headless tests
+        run: bash tools/run_tests.sh
+      # 2 プロセス統合試験は release の br_server を使う。
+      - name: Build br_server (release)
+        run: cargo build --release -p br_server
+      - name: Run two-process integration test
+        run: bash tests/integration/two_process.sh
+
+  test-windows:
+    # Windows の Rust 試験。Godot の試験は含めない（取得と検証を Linux 側だけに置くため）。
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain (stable, clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Run cargo test
+        run: cargo test --workspace
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings

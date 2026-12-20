@@ -1,0 +1,311 @@
+# 配布物リリースのワークフロー（タグ v* の push で動く）。
+# 目的: Linux・Windows の配布物を tools/build_release.sh と tools/build_release.ps1 で作り、
+#       署名・SHA256SUMS・artifact attestation を付けて GitHub リリースに添付する。
+#
+# Issue #1（配布物の署名と検証、P0）の要件と、満たすステップの対応（1項目1行）:
+#   (1) 鍵・証明書・パスワードはリポジトリに置かず、環境 release のシークレットから読む（ジョブ build-linux・build-windows・publish の「署名の前提を確認する」「署名鍵を準備する」「.pfx を一時ファイルに置く」）。
+#   (2) Windows は Authenticode 署名と RFC 3161 タイムスタンプ（ジョブ build-windows の「Windows 配布物を作る」と「署名とタイムスタンプを検証する」）。署名失敗時は build_release.ps1 が非0で終わり、後続は動かない。
+#   (3) SHA256SUMS を作る（ジョブ publish の「SHA256SUMS を作る」。Linux 配布物の中の SHA256SUMS は build_release.sh が作る）。
+#   (4) artifact attestation で出所を付ける（ジョブ publish の「配布物に artifact attestation を付ける」、actions/attest-build-provenance）。
+#   (5) 検証手順の README 掲載は別タスクで対応する。このワークフローでは、リリース本文（ジョブ publish の「リリース本文を作る」）に、その旨と暫定の確認方法だけを書く。
+#   (6) 署名を要求し、無ければ未署名のリリースを公開せず失敗させる（各ジョブの「署名の前提を確認する」で不足を検出して終了。publish は全ジョブ成功後にだけ動く）。
+#
+# 分岐の方針（シークレットの有無による分岐について）:
+#   - 分岐しない。タグのリリースは常に署名を要求する。シークレットや変数が無ければ、ビルドの最初のステップで失敗する。
+#   - 未署名の配布物を GitHub リリースに出す経路は、このワークフローには無い。
+#   - 未署名の試しビルドは、手元で tools/build_release.sh と tools/build_release.ps1 を直接実行して行う。
+#
+# 環境 release の設定（リポジトリの Settings で作る。値はリポジトリに書かない。名前は仮置き）:
+#   シークレット:
+#     BR_GPG_PRIVATE_KEY     署名用 GPG 秘密鍵（ASCII armor）
+#     BR_GPG_PASSPHRASE      上記鍵のパスフレーズ
+#     BR_SIGN_PFX_BASE64     Authenticode 用 .pfx を base64 にしたもの
+#     BR_SIGN_PFX_PASSWORD   .pfx のパスワード
+#   変数（機密ではない）:
+#     BR_GPG_KEY_ID          署名に使う鍵の ID（指紋）
+#     BR_TIMESTAMP_URL       RFC 3161 タイムスタンプサーバー（任意。未設定なら tools/build_release.ps1 の既定値）
+#   承認: 環境 release に「必須のレビュワー」を設定することを推奨する（署名鍵を使う前に人が承認する）。
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# 既定の権限は読み取りのみ。書き込みはジョブごとに必要な分だけ与える
+permissions:
+  contents: read
+
+# 同じタグのリリースを並列に走らせない（途中で打ち切らない）
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Linux 配布物を作る。build_release.sh が SHA256SUMS と SHA256SUMS.asc を tar.gz の中に作る
+  build-linux:
+    name: Linux 配布物（署名つき）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: リポジトリを取得する
+        uses: actions/checkout@v4
+
+      - name: 署名の前提を確認する（不足なら失敗し、未署名では進まない）
+        env:
+          BR_GPG_PRIVATE_KEY: ${{ secrets.BR_GPG_PRIVATE_KEY }}
+          BR_GPG_PASSPHRASE: ${{ secrets.BR_GPG_PASSPHRASE }}
+          BR_GPG_KEY_ID: ${{ vars.BR_GPG_KEY_ID }}
+        run: |
+          missing=""
+          [ -n "$BR_GPG_PRIVATE_KEY" ] || missing="$missing BR_GPG_PRIVATE_KEY(secret)"
+          [ -n "$BR_GPG_PASSPHRASE" ] || missing="$missing BR_GPG_PASSPHRASE(secret)"
+          [ -n "$BR_GPG_KEY_ID" ] || missing="$missing BR_GPG_KEY_ID(var)"
+          if [ -n "$missing" ]; then
+              echo "署名に必要な設定が不足しています:$missing（環境 release を確認してください）" >&2
+              exit 1
+          fi
+
+      - name: 署名鍵を準備する（一時的な GNUPGHOME に取り込み、パスフレーズを agent に載せる）
+        env:
+          BR_GPG_PRIVATE_KEY: ${{ secrets.BR_GPG_PRIVATE_KEY }}
+          BR_GPG_PASSPHRASE: ${{ secrets.BR_GPG_PASSPHRASE }}
+          BR_GPG_KEY_ID: ${{ vars.BR_GPG_KEY_ID }}
+        run: |
+          gnupg_home="$RUNNER_TEMP/gnupg"
+          mkdir -p "$gnupg_home"
+          chmod 700 "$gnupg_home"
+          printf '%s\n' 'allow-loopback-pinentry' 'allow-preset-passphrase' 'default-cache-ttl 1800' 'max-cache-ttl 3600' > "$gnupg_home/gpg-agent.conf"
+          key_file="$RUNNER_TEMP/signing-key.asc"
+          printf '%s\n' "$BR_GPG_PRIVATE_KEY" > "$key_file"
+          GNUPGHOME="$gnupg_home" gpg --batch --import "$key_file"
+          rm -f "$key_file"
+          GNUPGHOME="$gnupg_home" gpg --batch --list-secret-keys "$BR_GPG_KEY_ID" > /dev/null
+          # 鍵の各サブキーに、パスフレーズを preset する（--batch の署名で対話させないため）
+          GNUPGHOME="$gnupg_home" gpg --batch --with-colons --with-keygrip --list-secret-keys "$BR_GPG_KEY_ID" \
+            | awk -F: '$1 == "grp" { print $10 }' \
+            | while read -r grip; do
+                printf '%s' "$BR_GPG_PASSPHRASE" | /usr/lib/gnupg/gpg-preset-passphrase --preset "$grip"
+              done
+          echo "GNUPGHOME=$gnupg_home" >> "$GITHUB_ENV"
+
+      - name: Linux 配布物を作る（build_release.sh。署名は BR_GPG_KEY_ID で行う）
+        env:
+          BR_GPG_KEY_ID: ${{ vars.BR_GPG_KEY_ID }}
+        run: bash tools/build_release.sh
+
+      - name: 署名と SHA256 を検証する（tar.gz を一時領域に展開して確認）
+        run: |
+          verify_dir="$RUNNER_TEMP/verify-linux"
+          rm -rf "$verify_dir"
+          mkdir -p "$verify_dir"
+          tar -C "$verify_dir" -xzf dist/br-linux-x86_64.tar.gz
+          cd "$verify_dir/linux"
+          sha256sum -c SHA256SUMS
+          gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+
+      - name: 配布物を artifact として渡す
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/br-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: 一時的な鍵の領域を消す
+        if: always()
+        run: |
+          if [ -n "${GNUPGHOME:-}" ] && [ -d "$GNUPGHOME" ]; then
+              gpgconf --kill gpg-agent || true
+              rm -rf "$GNUPGHOME"
+          fi
+
+  # Windows 配布物を作る。Authenticode 署名と RFC 3161 タイムスタンプは build_release.ps1 が行う
+  build-windows:
+    name: Windows 配布物（Authenticode 署名つき）
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: リポジトリを取得する
+        uses: actions/checkout@v4
+
+      - name: 署名の前提を確認する（不足なら失敗し、未署名では進まない）
+        shell: bash
+        env:
+          BR_SIGN_PFX_BASE64: ${{ secrets.BR_SIGN_PFX_BASE64 }}
+          BR_SIGN_PFX_PASSWORD: ${{ secrets.BR_SIGN_PFX_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$BR_SIGN_PFX_BASE64" ] || missing="$missing BR_SIGN_PFX_BASE64(secret)"
+          [ -n "$BR_SIGN_PFX_PASSWORD" ] || missing="$missing BR_SIGN_PFX_PASSWORD(secret)"
+          if [ -n "$missing" ]; then
+              echo "署名に必要な設定が不足しています:$missing（環境 release を確認してください）" >&2
+              exit 1
+          fi
+
+      - name: .pfx を一時ファイルに置く（リポジトリには置かない。終了時に削除する）
+        shell: pwsh
+        env:
+          BR_SIGN_PFX_BASE64: ${{ secrets.BR_SIGN_PFX_BASE64 }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign-cert.pfx'
+          [System.IO.File]::WriteAllBytes($pfx, [System.Convert]::FromBase64String($env:BR_SIGN_PFX_BASE64))
+          "BR_SIGN_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Windows 配布物を作る（build_release.ps1。署名失敗なら非0で終了する）
+        shell: bash
+        env:
+          BR_SIGN_PFX_PASSWORD: ${{ secrets.BR_SIGN_PFX_PASSWORD }}
+          BR_TIMESTAMP_URL: ${{ vars.BR_TIMESTAMP_URL }}
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1
+
+      - name: 署名とタイムスタンプを検証する（zip を一時領域に展開して、中の exe と dll を確認）
+        shell: pwsh
+        run: |
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'verify-windows'
+          if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
+          Expand-Archive -LiteralPath 'dist/br-windows-x64.zip' -DestinationPath $verifyDir
+          $targets = Get-ChildItem -LiteralPath $verifyDir -Recurse -File | Where-Object { $_.Name -in @('br-server.exe', 'br_gdext.dll') }
+          if ($targets.Count -ne 2) { throw "zip の中に署名対象が2つ見つかりません: $($targets.Count)" }
+          foreach ($t in $targets) {
+              $sig = Get-AuthenticodeSignature -FilePath $t.FullName
+              if ($sig.Status -ne 'Valid') { throw "Authenticode 署名が有効ではありません: $($t.Name) ($($sig.Status))" }
+              if ($null -eq $sig.TimeStamperCertificate) { throw "タイムスタンプがありません: $($t.Name)" }
+              Write-Host "OK: $($t.Name) は署名とタイムスタンプ付きです"
+          }
+
+      - name: 配布物を artifact として渡す
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/br-windows-x64.zip
+            dist/br-windows-x64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: .pfx を消す
+        if: always()
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'sign-cert.pfx'
+          if (Test-Path $pfx) { Remove-Item -LiteralPath $pfx -Force }
+
+  # 両方の配布物がそろい、検証が通ったものだけを公開する
+  publish:
+    name: SHA256SUMS・attestation・リリース公開
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: 署名の前提を確認する（不足なら失敗し、未署名では公開しない）
+        env:
+          BR_GPG_PRIVATE_KEY: ${{ secrets.BR_GPG_PRIVATE_KEY }}
+          BR_GPG_PASSPHRASE: ${{ secrets.BR_GPG_PASSPHRASE }}
+          BR_GPG_KEY_ID: ${{ vars.BR_GPG_KEY_ID }}
+        run: |
+          missing=""
+          [ -n "$BR_GPG_PRIVATE_KEY" ] || missing="$missing BR_GPG_PRIVATE_KEY(secret)"
+          [ -n "$BR_GPG_PASSPHRASE" ] || missing="$missing BR_GPG_PASSPHRASE(secret)"
+          [ -n "$BR_GPG_KEY_ID" ] || missing="$missing BR_GPG_KEY_ID(var)"
+          if [ -n "$missing" ]; then
+              echo "署名に必要な設定が不足しています:$missing（環境 release を確認してください）" >&2
+              exit 1
+          fi
+
+      - name: 配布物を集める（linux と windows の artifact を dist/ に統合する）
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 配布物がそろっているか確認する
+        run: |
+          for f in dist/br-linux-x86_64.tar.gz dist/br-windows-x64.zip dist/br-windows-x64.zip.sha256; do
+              [ -s "$f" ] || { echo "配布物がありません: $f" >&2; exit 1; }
+          done
+          ls -l dist
+
+      - name: SHA256SUMS を作る（リリースに添付する配布物の一覧）
+        run: |
+          cd dist
+          sha256sum br-linux-x86_64.tar.gz br-windows-x64.zip > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 署名鍵を準備し、SHA256SUMS に署名する（SHA256SUMS.asc）
+        env:
+          BR_GPG_PRIVATE_KEY: ${{ secrets.BR_GPG_PRIVATE_KEY }}
+          BR_GPG_PASSPHRASE: ${{ secrets.BR_GPG_PASSPHRASE }}
+          BR_GPG_KEY_ID: ${{ vars.BR_GPG_KEY_ID }}
+        run: |
+          gnupg_home="$RUNNER_TEMP/gnupg"
+          mkdir -p "$gnupg_home"
+          chmod 700 "$gnupg_home"
+          printf '%s\n' 'allow-loopback-pinentry' 'allow-preset-passphrase' 'default-cache-ttl 1800' 'max-cache-ttl 3600' > "$gnupg_home/gpg-agent.conf"
+          key_file="$RUNNER_TEMP/signing-key.asc"
+          printf '%s\n' "$BR_GPG_PRIVATE_KEY" > "$key_file"
+          GNUPGHOME="$gnupg_home" gpg --batch --import "$key_file"
+          rm -f "$key_file"
+          GNUPGHOME="$gnupg_home" gpg --batch --with-colons --with-keygrip --list-secret-keys "$BR_GPG_KEY_ID" \
+            | awk -F: '$1 == "grp" { print $10 }' \
+            | while read -r grip; do
+                printf '%s' "$BR_GPG_PASSPHRASE" | /usr/lib/gnupg/gpg-preset-passphrase --preset "$grip"
+              done
+          cd dist
+          GNUPGHOME="$gnupg_home" gpg --batch --yes --armor --local-user "$BR_GPG_KEY_ID" --detach-sign --output SHA256SUMS.asc SHA256SUMS
+          GNUPGHOME="$gnupg_home" gpg --batch --verify SHA256SUMS.asc SHA256SUMS
+          gpgconf --kill gpg-agent || true
+          rm -rf "$gnupg_home"
+
+      - name: 配布物に artifact attestation を付ける（出所の証明）
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/br-linux-x86_64.tar.gz
+            dist/br-windows-x64.zip
+            dist/SHA256SUMS
+
+      - name: リリース本文を作る（Issue #1 (5) の検証手順は別タスクで README に入れる旨を書く）
+        run: |
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## 配布物
+          - br-linux-x86_64.tar.gz: Linux 向け（br-server・libbr_gdext.so・設定例・README。SHA256SUMS と SHA256SUMS.asc を内包）
+          - br-windows-x64.zip: Windows 向け（Authenticode 署名と RFC 3161 タイムスタンプ付きの exe・dll）
+          - br-windows-x64.zip.sha256: zip の SHA256
+          - SHA256SUMS / SHA256SUMS.asc: 上の配布物の SHA256 と、その署名
+
+          ## 検証（暫定）
+          正式な検証手順は、別タスクで README に追加する予定です（Issue #1）。現時点では次で確認できます。
+          - SHA256: \`sha256sum -c SHA256SUMS\`
+          - 署名: \`gpg --verify SHA256SUMS.asc SHA256SUMS\`（作者の公開鍵を事前に取り込んでください）
+          - 出所: \`gh attestation verify <配布物> -R ${GH_REPO}\`
+          - Windows の exe・dll: Authenticode 署名とタイムスタンプを確認してください。
+          EOF
+
+      - name: GitHub リリースを作り、配布物を添付する（タグは既存のものを使う）
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            dist/br-linux-x86_64.tar.gz \
+            dist/br-windows-x64.zip \
+            dist/br-windows-x64.zip.sha256 \
+            dist/SHA256SUMS \
+            dist/SHA256SUMS.asc
