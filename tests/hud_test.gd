@@ -4,6 +4,7 @@
 #     "ストームの秒数の整形を検査する",
 #     "被弾方向から画面端の位置への変換を検査する",
 #     "apply_state の取り込みと被弾マーカーの消滅を検査する",
+#     "撃破表示の文字列・件数上限・消滅と、試合イベントの振り分けを検査する",
 #     "円の点列とワールド座標の変換を検査する"
 #   ],
 #   "補足": ["描画そのものは検査しない。シーンツリーに入れずに生成して検査する"]
@@ -105,6 +106,65 @@ func test_hit_marker_expires() -> void:
 	check(hud._hits.size() == 1, "表示秒数内は残る")
 	hud._process(1.0)
 	check(hud._hits.is_empty(), "表示秒数を過ぎたら消える")
+	hud.free()
+
+# {
+#   "責務": { "test_kill_feed_text": "撃破の表示文字列が撃破者の有無と順位に応じて組み立てられることを検査する" },
+#   "処理": [
+#     "撃破者がいる時は「P撃破者 → P被撃破者 撃破」になることを検査する",
+#     "外部要因（撃破者 -1）の時は脱落の文型になることを検査する",
+#     "順位が分かる時は末尾に順位が付くことを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_kill_feed_text() -> void:
+	check(HUD_SCRIPT.kill_feed_text(3, 1, -1) == "P1 → P3 撃破", "撃破者がいる時の文字列")
+	check(HUD_SCRIPT.kill_feed_text(3, -1, -1) == "P3 脱落（外部要因）", "外部要因の時の文字列")
+	check(HUD_SCRIPT.kill_feed_text(3, 1, 4) == "P1 → P3 撃破  4位", "順位が付く時の文字列")
+
+# {
+#   "責務": { "test_kill_feed_limit_and_expiry": "撃破表示が上限件数に収まり、表示秒数を過ぎると消えることを検査する" },
+#   "処理": [
+#     "4件追加すると上限の3件に収まり、古いものから消えることを検査する",
+#     "表示秒数の途中では残り、過ぎると消えることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_kill_feed_limit_and_expiry() -> void:
+	var hud = HUD_SCRIPT.new()
+	for victim in [2, 3, 4, 5]:
+		hud.show_kill(victim, 1, -1)
+	check(hud._feed.size() == HUD_SCRIPT.KILL_FEED_MAX, "撃破表示は上限件数に収まる")
+	check(hud._feed[0]["text"] == "P1 → P3 撃破", "古い表示から消える")
+	hud._process(3.0)
+	check(hud._feed.size() == HUD_SCRIPT.KILL_FEED_MAX, "表示秒数の途中では残る")
+	hud._process(1.5)
+	check(hud._feed.is_empty(), "表示秒数を過ぎると消える")
+	hud.free()
+
+# {
+#   "責務": { "test_apply_event": "試合イベントの辞書が撃破表示と被弾判定に正しく振り分けられることを検査する" },
+#   "処理": [
+#     "eliminated は撃破表示を1件追加し、被弾にはならないことを検査する",
+#     "自分への hit は真を返し、他人への hit は偽を返すことを検査する",
+#     "picked は表示を増やさず偽を返すことを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_apply_event() -> void:
+	var hud = HUD_SCRIPT.new()
+	check(not hud.apply_event({"type": "eliminated", "victim": 3, "killer": 1}, 1), "撃破は被弾ではない")
+	check(hud._feed.size() == 1 and hud._feed[0]["text"] == "P1 → P3 撃破", "撃破の表示が1件出る")
+	check(hud.apply_event({"type": "hit", "shooter": 2, "target": 1, "damage": 10.0}, 1), "自分への被弾は真")
+	check(not hud.apply_event({"type": "hit", "shooter": 1, "target": 5, "damage": 10.0}, 1), "他人への被弾は偽")
+	check(not hud.apply_event({"type": "picked", "player": 1, "item_id": "pistol", "pickup_id": 7}, 1), "拾得は偽")
+	check(hud._feed.size() == 1, "拾得では表示が増えない")
 	hud.free()
 
 # {

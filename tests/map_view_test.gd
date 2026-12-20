@@ -82,3 +82,28 @@ func test_loot_colors_cover_all_ids() -> void:
 	check(all_listed, "14種すべてが色の表に載っている")
 	check(seen.size() == ITEM_IDS.size(), "14種の色が互いに異なる")
 	check(LootView.color_for_item("unknown_item") == LootView.FALLBACK_COLOR, "未知のIDは既定色")
+
+# {
+#   "責務": { "test_loot_removed_on_pick": "picked の拾得物の箱だけが表示から消えることを検査する" },
+#   "処理": [
+#     "番号 7 と 8 の箱を並べ、2 件あることを検査する",
+#     "番号 7 の picked で 7 だけが消えることを検査する",
+#     "pickup_id の無い picked と拾得以外のイベントでは何も消えないことを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_loot_removed_on_pick() -> void:
+	var loot = LootView.new()
+	loot.show_loot([
+		{"id": 7, "item_id": "pistol", "position": Vector3(1, 0, 1)},
+		{"id": 8, "item_id": "medkit", "position": Vector3(2, 0, 2)},
+	])
+	check(loot._boxes.size() == 2, "箱が2件できる")
+	check(loot.remove_picked({"type": "picked", "player": 1, "item_id": "pistol", "pickup_id": 7}), "番号7の拾得で箱が消える")
+	check(not loot._boxes.has(7) and loot._boxes.has(8), "消えるのは番号7の箱だけ")
+	check(not loot.remove_picked({"type": "picked", "player": 1, "item_id": "medkit"}), "pickup_id が無ければ何も消さない")
+	check(not loot.remove_picked({"type": "eliminated", "victim": 3, "killer": 1}), "拾得以外では何も消さない")
+	check(loot._boxes.size() == 1, "残りは1件")
+	loot.free()
