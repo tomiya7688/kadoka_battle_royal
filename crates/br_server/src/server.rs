@@ -2,6 +2,7 @@
 //! 20Hz のスナップショット送信、接続・切断の処理、停止（Ctrl+C・SIGTERM）、tick 時間の統計。
 //! 試合の中身は `RoomHost`（room.rs の RoomManager が実装する）へ任せる。
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -590,7 +591,8 @@ impl<H: RoomHost> Session<H> {
       "処理": [
         "参加中の接続をルームごとにまとめる",
         "各ルームのイベントを起きた順に取り出す",
-        "Hit は射手と被弾者の接続だけに送る。それ以外（Kill・Storm・Match など）はそのルームの全員に送る"
+        "Hit は射手と被弾者の接続だけに送る。それ以外（Kill・Pickup・Storm・Match など）はそのルームの全員に送る",
+        "Pickup の中身（contents）は拾った本人以外には None にして送る（message_for_viewer）"
       ],
       "引数": { "server": "renet のサーバー" },
       "戻り値": "なし",
@@ -623,10 +625,47 @@ impl<H: RoomHost> Session<H> {
                     _ => clients.clone(),
                 };
                 for client in targets {
-                    send_server_message(server, client, Channel::Event, &msg);
+                    let viewer = self.player_ids.get(&client).copied();
+                    let view = message_for_viewer(&msg, viewer);
+                    send_server_message(server, client, Channel::Event, &view);
                 }
             }
         }
+    }
+}
+
+/*
+{
+  "責務": { "message_for_viewer": "送り先に合わせてメッセージを整える。拾得の中身は拾った本人にだけ残す" },
+  "処理": [
+    "PickupEvent 以外はそのまま借用で返す",
+    "PickupEvent で送り先が picker 本人、または中身が無い時はそのまま借用で返す",
+    "それ以外（本人以外に中身がある拾得）は contents を None にした複製を返す（拾得の消滅の通知は全員に届く）"
+  ],
+  "引数": {
+    "msg": "送るサーバーメッセージ",
+    "viewer": "送り先のプレイヤー ID（未参加の接続なら None）"
+  },
+  "戻り値": "送信用のメッセージ。複製が要る時だけ所有権付きで返す",
+  "副作用": "なし",
+  "補足": ["PickupEvent.contents は拾った本人だけに送る仕様（protocol.rs）に合わせる"]
+}
+*/
+/// 送り先に合わせてメッセージを整える。
+///
+/// 引数: `msg` 送るメッセージ。`viewer` 送り先のプレイヤー ID。
+/// 戻り値: そのまま送れる時は借用、中身を消す時は複製。
+fn message_for_viewer(msg: &ServerMessage, viewer: Option<u8>) -> Cow<'_, ServerMessage> {
+    // 拾得の中身は picker 本人だけに残し、他の人には None にした複製を送る
+    match msg {
+        ServerMessage::Pickup(pickup)
+            if pickup.contents.is_some() && viewer != Some(pickup.picker) =>
+        {
+            let mut hidden = pickup.clone();
+            hidden.contents = None;
+            Cow::Owned(ServerMessage::Pickup(hidden))
+        }
+        _ => Cow::Borrowed(msg),
     }
 }
 
@@ -763,7 +802,9 @@ pub fn run_with<H: RoomHost>(cfg: &ServerConfig, host: H, stop: &StopFlag) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use br_core::protocol::{quantize_angle16, quantize_pitch8, Buttons};
+    use br_core::protocol::{
+        quantize_angle16, quantize_pitch8, Buttons, ItemSlot, KillEvent, PickupEvent,
+    };
 
     /*
     {
@@ -819,6 +860,50 @@ mod tests {
         fn drain_events(&mut self, _room_id: u32) -> Vec<ServerMessage> {
             Vec::new()
         }
+    }
+
+    /*
+    {
+      "責務": { "pickup_viewer_test": "拾得の中身が picker 本人にだけ残り、他の人には None になることを確かめる" },
+      "処理": ["本人・他人・未参加の送り先で message_for_viewer の結果を比べる", "Kill は借用のまま変わらないことを確かめる"],
+      "戻り値": "なし（assert で検査）"
+    }
+    */
+    #[test]
+    /// 処理: 拾得の中身の出し分けと、他のメッセージが変わらないことを確かめる。
+    fn pickup_contents_only_for_picker() {
+        let pickup = ServerMessage::Pickup(PickupEvent {
+            pickup_id: 7,
+            picker: 2,
+            contents: Some(ItemSlot { item: 1, count: 3 }),
+        });
+        let hidden = ServerMessage::Pickup(PickupEvent {
+            pickup_id: 7,
+            picker: 2,
+            contents: None,
+        });
+
+        // 本人には中身が入る（借用のまま）
+        assert_eq!(message_for_viewer(&pickup, Some(2)).as_ref(), &pickup);
+        // 他の人には中身が None になる
+        assert_eq!(message_for_viewer(&pickup, Some(1)).as_ref(), &hidden);
+        // 未参加の接続にも中身は届かない
+        assert_eq!(message_for_viewer(&pickup, None).as_ref(), &hidden);
+        // 元のメッセージは書き換わらない
+        assert_eq!(
+            pickup,
+            ServerMessage::Pickup(PickupEvent {
+                pickup_id: 7,
+                picker: 2,
+                contents: Some(ItemSlot { item: 1, count: 3 }),
+            })
+        );
+        // 中身が無い拾得はそのまま
+        let empty = ServerMessage::Pickup(PickupEvent { pickup_id: 8, picker: 2, contents: None });
+        assert_eq!(message_for_viewer(&empty, Some(1)).as_ref(), &empty);
+        // Kill は送り先に関係なくそのまま
+        let kill = ServerMessage::Kill(KillEvent { killer: 1, victim: 2, placement: 5, weapon: 0 });
+        assert_eq!(message_for_viewer(&kill, Some(9)).as_ref(), &kill);
     }
 
     /// 処理: 有効な 1 フレームの入力を作る（テスト用）。引数: なし。戻り値: 入力。

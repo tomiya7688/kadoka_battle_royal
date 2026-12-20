@@ -295,7 +295,10 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
     dict.set("max_armor", f64::from(m.max_armor));
     dict.set("ammo_mag", i64::from(m.ammo_mag));
     dict.set("ammo_reserve", i64::from(m.ammo_reserve));
-    dict.set("weapon_name", m.weapon.map_or("", |w| weapons::spec(w).item_id));
+    dict.set(
+        "weapon_name",
+        m.weapon.map_or("", |w| weapons::spec(w).item_id),
+    );
     dict.set("alive", m.alive);
     dict.set("alive_count", alive as i64);
     dict.set("storm_stage", i64::from(s.stage));
@@ -326,18 +329,25 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
 fn event_dict(event: WorldEvent) -> VarDictionary {
     let mut dict = VarDictionary::new();
     match event {
-        WorldEvent::Hit { shooter, target, damage } => {
+        WorldEvent::Hit {
+            shooter,
+            target,
+            damage,
+            ..
+        } => {
             dict.set("type", "hit");
             dict.set("shooter", i64::from(shooter));
             dict.set("target", i64::from(target));
             dict.set("damage", f64::from(damage));
         }
-        WorldEvent::Eliminated { victim, killer } => {
+        WorldEvent::Eliminated { victim, killer, .. } => {
             dict.set("type", "eliminated");
             dict.set("victim", i64::from(victim));
             dict.set("killer", killer.map_or(-1, i64::from));
         }
-        WorldEvent::Picked { player, item_id } => {
+        WorldEvent::Picked {
+            player, item_id, ..
+        } => {
             dict.set("type", "picked");
             dict.set("player", i64::from(player));
             dict.set("item_id", item_id);

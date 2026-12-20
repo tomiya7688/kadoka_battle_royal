@@ -124,7 +124,8 @@ impl PlayerInput {
     "mags": "弾倉の弾数（添字は WEAPON_ORDER）", "reserve": "予備弾（添字は WEAPON_ORDER）",
     "active": "構えている武器の添字", "fire_cooldown": "次に撃てるまでの残り tick",
     "reload_left": "装填の残り tick（0 で装填していない）", "heals": "回復アイテムの数（HealKind::ALL の順）",
-    "profile": "ボットの性格（人間は None）", "last_bot": "ボットの直前の判断"
+    "profile": "ボットの性格（人間は None）", "last_bot": "ボットの直前の判断",
+    "fatal": "致命傷の原因と撃破者（HP が 0 以下になった時に一度だけ入る）", "disconnected": "切断された（以後の入力とボット判断を受けない）"
   }
 }
 */
@@ -164,8 +165,10 @@ struct Player {
     profile: Option<BotProfile>,
     /// ボットの直前の判断。
     last_bot: BotInput,
-    /// 直近に自分へ弾を当てた者の ID（撃破の表示に使う）。
-    last_attacker: Option<u32>,
+    /// 致命傷の原因と撃破者（HP が 0 以下になった時に一度だけ入る）。
+    fatal: Option<(EliminationCause, Option<u32>)>,
+    /// 切断された（以後の入力とボット判断を受けない）。
+    disconnected: bool,
 }
 
 impl Player {
@@ -180,7 +183,11 @@ impl Player {
     fn new(id: u32, pos: [f32; 3], max_hp: f32, profile: Option<BotProfile>) -> Self {
         Self {
             id,
-            mv: MoveState::new_freefall(Vec3 { x: pos[0], y: pos[1], z: pos[2] }),
+            mv: MoveState::new_freefall(Vec3 {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+            }),
             hp: max_hp,
             armor: 0.0,
             aim_yaw: 0.0,
@@ -196,7 +203,8 @@ impl Player {
             heals: [0; 4],
             profile,
             last_bot: BotInput::default(),
-            last_attacker: None,
+            fatal: None,
+            disconnected: false,
         }
     }
 }
@@ -347,11 +355,34 @@ pub struct LootSpotView {
 
 /*
 {
+  "責務": { "EliminationCause": "脱落の原因（武器・ストーム・落下・切断）" },
+  "バリアント": {
+    "Weapon": "武器の弾で HP が尽きた（武器の種類つき）",
+    "Storm": "ストームの外で HP が尽きた",
+    "Fall": "着地の衝撃で HP が尽きた（設計書の原因に無いため追加。KillEvent では撃破者なしとして送る）",
+    "Disconnect": "切断により脱落した（試合中に抜けた人）"
+  }
+}
+*/
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EliminationCause {
+    /// 武器の弾で HP が尽きた（武器の種類つき）。
+    Weapon(WeaponKind),
+    /// ストームの外で HP が尽きた。
+    Storm,
+    /// 着地の衝撃で HP が尽きた。
+    Fall,
+    /// 切断により脱落した。
+    Disconnect,
+}
+
+/*
+{
   "責務": { "WorldEvent": "tick の中で起きた出来事（撃破・被弾・拾得）を呼び出し側へ渡す" },
   "バリアント": {
-    "Hit": "弾が当たった（shooter が target に damage の HP 損失を与えた）",
-    "Eliminated": "脱落した（killer は直近に当てた者。ストームだけの場合もあり得る）",
-    "Picked": "拾得物を拾った（item_id は固定のアイテムID）"
+    "Hit": "弾が当たった（shooter が target に damage の HP 損失を与えた。zone は当たった部位、weapon は撃った武器）",
+    "Eliminated": "脱落した（killer は武器による脱落の撃破者。武器以外の原因では None。cause は原因）",
+    "Picked": "拾得物を拾った（item_id は固定のアイテムID、pickup_id は拾得物の番号、contents は中身）"
   }
 }
 */
@@ -365,13 +396,19 @@ pub enum WorldEvent {
         target: u32,
         /// 与えた HP 損失。
         damage: f32,
+        /// 当たった部位（頭・胴・手足）。
+        zone: HitZone,
+        /// 撃った武器。
+        weapon: WeaponKind,
     },
     /// 脱落した。
     Eliminated {
         /// 脱落した者の ID。
         victim: u32,
-        /// 直近に当てた者の ID（無ければ None）。
+        /// 武器による脱落の撃破者（直近に当てた者）。武器以外の原因では None。
         killer: Option<u32>,
+        /// 脱落の原因。
+        cause: EliminationCause,
     },
     /// 拾得物を拾った。
     Picked {
@@ -379,6 +416,10 @@ pub enum WorldEvent {
         player: u32,
         /// 固定のアイテムID。
         item_id: &'static str,
+        /// 拾得物の番号（LootItem の id）。
+        pickup_id: u32,
+        /// 拾得物の中身。
+        contents: ItemKind,
     },
 }
 
@@ -548,12 +589,20 @@ impl World {
         }
         let n = self.players.len();
 
-        // 今 tick に判断するボットを決める（生存・人間でない・周期の位相が合う者）
+        // 切断された人の入力は無視する（脱落済みの人に入力を与えない）
+        let inputs: Vec<PlayerInput> = inputs
+            .iter()
+            .copied()
+            .filter(|x| !self.players.iter().any(|p| p.id == x.id && p.disconnected))
+            .collect();
+
+        // 今 tick に判断するボットを決める（生存・人間でない・切断でない・周期の位相が合う者）
         let deciding: Vec<usize> = (0..n)
             .filter(|&i| {
                 let p = &self.players[i];
                 p.profile.is_some()
                     && p.alive
+                    && !p.disconnected
                     && !inputs.iter().any(|x| x.id == p.id)
                     && (self.tick + i as u64).is_multiple_of(DECIDE_PERIOD)
             })
@@ -693,7 +742,11 @@ impl World {
     /// 指定した ID の自分の状態を返す。
     pub fn self_view(&self, viewer: u32) -> Option<SelfView> {
         let p = self.players.iter().find(|p| p.id == viewer)?;
-        let max_armor = self.armor_durability.iter().copied().fold(0.0_f32, f32::max);
+        let max_armor = self
+            .armor_durability
+            .iter()
+            .copied()
+            .fold(0.0_f32, f32::max);
         Some(SelfView {
             alive: p.alive,
             hp: p.hp,
@@ -754,7 +807,11 @@ impl World {
             .iter()
             .enumerate()
             .filter(|&(j, _)| j != i && self.can_see(i, j))
-            .map(|(_, e)| OtherView { id: e.id, pos: pos_arr(e), hp: e.hp })
+            .map(|(_, e)| OtherView {
+                id: e.id,
+                pos: pos_arr(e),
+                hp: e.hp,
+            })
             .collect()
     }
 
@@ -769,7 +826,11 @@ impl World {
     pub fn loot_view(&self) -> Vec<LootSpotView> {
         self.loot
             .iter()
-            .map(|it| LootSpotView { id: it.id, item_id: it.kind.id(), position: it.position })
+            .map(|it| LootSpotView {
+                id: it.id,
+                item_id: it.kind.id(),
+                position: it.position,
+            })
             .collect()
     }
 
@@ -865,7 +926,11 @@ impl World {
         if !b.alive || b.hp <= 0.0 {
             return false;
         }
-        let range = if a.owned[weapon_index(WeaponKind::Sniper)] { SIGHT_SNIPER } else { SIGHT };
+        let range = if a.owned[weapon_index(WeaponKind::Sniper)] {
+            SIGHT_SNIPER
+        } else {
+            SIGHT
+        };
         if hdist(pos_arr(a), pos_arr(b)) > range {
             return false;
         }
@@ -892,7 +957,11 @@ impl World {
             }
         }
         for (k, visible) in updates {
-            self.seen[k] = if visible { self.seen[k].saturating_add(1) } else { 0 };
+            self.seen[k] = if visible {
+                self.seen[k].saturating_add(1)
+            } else {
+                0
+            };
         }
     }
 
@@ -952,7 +1021,11 @@ impl World {
             .loot
             .iter()
             .filter(|it| hdist(pos, it.position) <= LOOT_VIEW_RANGE)
-            .map(|it| LootView { id: it.id, pos: it.position, kind: loot_kind(it.kind) })
+            .map(|it| LootView {
+                id: it.id,
+                pos: it.position,
+                kind: loot_kind(it.kind),
+            })
             .collect();
 
         let active_reserve = p.active.map_or(0, |a| p.reserve[a]);
@@ -1034,7 +1107,12 @@ impl World {
         let kind = self.loot[idx].kind;
         if self.give(i, kind) {
             self.loot.remove(idx);
-            self.events.push(WorldEvent::Picked { player: self.players[i].id, item_id: kind.id() });
+            self.events.push(WorldEvent::Picked {
+                player: self.players[i].id,
+                item_id: kind.id(),
+                pickup_id: item_id,
+                contents: kind,
+            });
         }
     }
 
@@ -1117,6 +1195,7 @@ impl World {
             let res = movement::step(&mut p.mv, &input, &WorldMove { map }, TICK_SECONDS);
             if res.landing_damage > 0.0 {
                 p.hp -= res.landing_damage;
+                record_fatal(p, EliminationCause::Fall, None);
             }
         }
     }
@@ -1207,7 +1286,11 @@ impl World {
     fn shoot(&mut self, i: usize, a: usize, cmd: &PlayerInput) {
         let w = WEAPON_ORDER[a];
         let spec = weapons::spec(w);
-        let aim = if w == WeaponKind::Sniper { Aim::Ads } else { Aim::Hip };
+        let aim = if w == WeaponKind::Sniper {
+            Aim::Ads
+        } else {
+            Aim::Hip
+        };
         let spread = weapons::spread_deg(w, aim);
         let base = aim_dir(finite(cmd.aim_yaw), finite(cmd.aim_pitch));
         let origin = {
@@ -1236,7 +1319,14 @@ impl World {
     }
     */
     /// 弾丸1発の当たりを求め、部位と距離に応じたダメージを与える。
-    fn apply_pellet(&mut self, shooter: usize, w: WeaponKind, origin: [f32; 3], dir: [f32; 3], range: f32) {
+    fn apply_pellet(
+        &mut self,
+        shooter: usize,
+        w: WeaponKind,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        range: f32,
+    ) {
         let ray = Ray::new(origin, dir);
         let mut best: Option<(usize, f32)> = None;
         for (j, e) in self.players.iter().enumerate() {
@@ -1264,7 +1354,11 @@ impl World {
             return;
         }
         let target_y = self.players[j].mv.pos.y;
-        let zone = if hit[1] - target_y > HEAD_ZONE_Y { HitZone::Head } else { HitZone::Body };
+        let zone = if hit[1] - target_y > HEAD_ZONE_Y {
+            HitZone::Head
+        } else {
+            HitZone::Body
+        };
         let amount = hit_damage(w, d, zone);
         let (hp, armor) = (self.players[j].hp, self.players[j].armor);
         let out = apply_damage(hp, armor, amount);
@@ -1272,11 +1366,17 @@ impl World {
         self.players[j].armor = out.armor;
         self.players[shooter].dealt += out.hp_loss;
         let shooter_id = self.players[shooter].id;
-        self.players[j].last_attacker = Some(shooter_id);
+        record_fatal(
+            &mut self.players[j],
+            EliminationCause::Weapon(w),
+            Some(shooter_id),
+        );
         self.events.push(WorldEvent::Hit {
             shooter: shooter_id,
             target: self.players[j].id,
             damage: out.hp_loss,
+            zone,
+            weapon: w,
         });
     }
 
@@ -1297,32 +1397,55 @@ impl World {
         for p in self.players.iter_mut().filter(|p| p.alive) {
             if st.is_outside(p.mv.pos.x, p.mv.pos.z) {
                 p.hp -= per_tick;
+                record_fatal(p, EliminationCause::Storm, None);
             }
         }
     }
 
     /*
     {
-      "責務": { "eliminate_dead": "HP が尽きた生存者を脱落させ、順位と勝敗を確定させる" },
+      "責務": { "eliminate_dead": "脱落すべき者（HP が尽きた者・切断された者）を脱落させ、順位と勝敗を確定させる" },
       "処理": [
-        "探索段階でなければ何もしない（降下中の死亡は探索に入ってから扱う）",
-        "HP が 0 以下の生存者を脱落として集め、MatchState::eliminate に渡す"
+        "探索段階でなければ何もしない（降下中の死亡・切断は探索に入ってから扱う）",
+        "切断者は、まだ試合の生存者として登録されていれば原因=切断・撃破者なしとして集める",
+        "HP が 0 以下の生存者は、致命傷の原因（fatal）を使って集める（撃破者は武器の時だけ）",
+        "集めた者を Eliminated として積み、MatchState::eliminate に渡す"
       ],
-      "副作用": { "players": "脱落者は alive が false になる", "matching": "順位と勝者が確定する" }
+      "副作用": { "players": "脱落者は alive が false になる", "events": "Eliminated が積まれる", "matching": "順位と勝者が確定する" },
+      "補足": ["HP が 0 以下なのに fatal が無い時は想定外なので、ストーム扱いにする"]
     }
     */
-    /// HP が尽きた生存者を脱落させ、順位と勝敗を確定させる。
+    /// 脱落すべき者を脱落させ、順位と勝敗を確定させる。
     fn eliminate_dead(&mut self) {
         if self.matching.phase() != MatchPhase::Exploring {
             return;
         }
         let mut list: Vec<Elimination> = Vec::new();
         for p in self.players.iter_mut() {
-            if p.alive && p.hp <= 0.0 {
-                p.alive = false;
-                list.push(Elimination { player: p.id, damage_dealt: p.dealt as u32 });
-                self.events.push(WorldEvent::Eliminated { victim: p.id, killer: p.last_attacker });
-            }
+            let cause = if p.disconnected {
+                // 生存者として登録されていなければ、脱落済みなので何もしない
+                if !self.matching.is_alive(p.id) {
+                    continue;
+                }
+                Some((EliminationCause::Disconnect, None))
+            } else if p.alive && p.hp <= 0.0 {
+                Some(p.fatal.unwrap_or((EliminationCause::Storm, None)))
+            } else {
+                None
+            };
+            let Some((cause, killer)) = cause else {
+                continue;
+            };
+            p.alive = false;
+            list.push(Elimination {
+                player: p.id,
+                damage_dealt: p.dealt as u32,
+            });
+            self.events.push(WorldEvent::Eliminated {
+                victim: p.id,
+                killer,
+                cause,
+            });
         }
         if list.is_empty() {
             return;
@@ -1330,6 +1453,57 @@ impl World {
         // 探索段階で生存者だけを渡しているので、失敗は内部の不整合を意味する
         let result = self.matching.eliminate(&list);
         debug_assert!(result.is_ok(), "脱落処理が失敗: {result:?}");
+    }
+
+    /*
+    {
+      "責務": { "remove_player": "切断した人を脱落（原因=切断）にし、以後その人の入力とボット判断を受けないようにする" },
+      "処理": [
+        "試合が結果段階なら何もしない",
+        "その ID の人が生存中でなければ何もしない（無い人・既に脱落した人を含む）",
+        "切断の印を付けて生存を外す",
+        "探索段階なら eliminate_dead で順位を確定させる（降下中は探索に入った tick で確定する）"
+      ],
+      "引数": { "id": "切断したプレイヤーの ID" },
+      "戻り値": { "was_alive": "切断前に生存中だったら true（対象が無い・既に脱落していれば false）" },
+      "副作用": {
+        "players": "切断の印と alive が変わる",
+        "events": "Eliminated（原因=切断）が積まれる（探索段階のみ即時）",
+        "matching": "探索段階なら脱落と順位が確定する"
+      },
+      "補足": ["降下中に切断された人は、生存者として登録されたままになり、探索に入った tick の eliminate_dead で脱落する"]
+    }
+    */
+    /// 切断した人を脱落（原因=切断）にし、以後その人の入力とボット判断を受けないようにする。
+    pub fn remove_player(&mut self, id: u32) -> bool {
+        if self.matching.phase() == MatchPhase::Result {
+            return false;
+        }
+        let Some(p) = self.players.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        if !p.alive {
+            return false;
+        }
+        p.alive = false;
+        p.disconnected = true;
+        self.eliminate_dead();
+        true
+    }
+}
+
+/*
+{
+  "責務": { "record_fatal": "HP が 0 以下に初めてなった時に、その原因と撃破者を致命傷として記録する" },
+  "処理": ["HP が 0 以下で、まだ致命傷が無ければ、原因と撃破者を入れる", "既に入っていれば変えない（最初の致命傷を保つ）"],
+  "引数": { "p": "ダメージを受けたプレイヤー", "cause": "ダメージの原因", "killer": "撃破者（武器の時だけ撃った者の ID）" },
+  "副作用": { "p": "fatal が入る" }
+}
+*/
+/// HP が 0 以下に初めてなった時に、致命傷の原因と撃破者を記録する。
+fn record_fatal(p: &mut Player, cause: EliminationCause, killer: Option<u32>) {
+    if p.hp <= 0.0 && p.fatal.is_none() {
+        p.fatal = Some((cause, killer));
     }
 }
 
@@ -1395,7 +1569,10 @@ fn building_spots(map: &Map) -> (Vec<BuildingSpots>, Vec<[f32; 3]>) {
     let mut buildings: Vec<BuildingSpots> = map
         .buildings
         .iter()
-        .map(|b| BuildingSpots { tier: to_loot_tier(b.tier), spots: Vec::new() })
+        .map(|b| BuildingSpots {
+            tier: to_loot_tier(b.tier),
+            spots: Vec::new(),
+        })
         .collect();
     let mut outdoor = Vec::new();
     for s in &map.loot_spots {
@@ -1511,7 +1688,11 @@ fn aim_dir(yaw: f32, pitch: f32) -> [f32; 3] {
 */
 /// 有限の値はそのまま、NaN や無限大は 0 にする。
 fn finite(v: f32) -> f32 {
-    if v.is_finite() { v } else { 0.0 }
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
 }
 
 /*
@@ -1699,9 +1880,302 @@ mod readout_tests {
         assert!(me.alive);
         assert!(w.loot_view().iter().all(|l| !l.item_id.is_empty()));
         for _ in 0..600 {
-            w.step(&[PlayerInput { id: 0, fire: true, aim_pitch: 0.0, ..Default::default() }]);
+            w.step(&[PlayerInput {
+                id: 0,
+                fire: true,
+                aim_pitch: 0.0,
+                ..Default::default()
+            }]);
         }
         let _ = w.take_events();
         assert!(w.take_events().is_empty());
+    }
+
+    /// テスト用に障害物を消し、高さ 400m の射線を作る（地形・建物・木に遮られない）。
+    fn clear_obstacles(w: &mut World) {
+        w.walls.clear();
+        w.trunks.clear();
+    }
+
+    /*
+    {
+      "責務": { "hit_event_has_zone_and_weapon": "被弾の部位（頭・胴）と武器が Hit に入ることを確かめる" },
+      "処理": ["射線の高さで頭（目の高さ）と胴（腰の高さ）を分けて、apply_pellet の Hit を見る"]
+    }
+    */
+    #[test]
+    fn hit_event_has_zone_and_weapon() {
+        let mut w = World::new(7, &[0, 1]).expect("参加者は有効");
+        clear_obstacles(&mut w);
+        let target_y = 400.0;
+        w.players[1].mv.pos = Vec3 {
+            x: 5.0,
+            y: target_y,
+            z: 0.0,
+        };
+        // 目の高さ（頭）と腰の高さ（胴）の 2 通り
+        for (origin_y, zone) in [
+            (target_y + 1.5, HitZone::Head),
+            (target_y + 0.5, HitZone::Body),
+        ] {
+            w.players[1].hp = w.max_hp;
+            w.events.clear();
+            w.apply_pellet(
+                0,
+                WeaponKind::Pistol,
+                [0.0, origin_y, 0.0],
+                [1.0, 0.0, 0.0],
+                100.0,
+            );
+            let hit = w
+                .take_events()
+                .into_iter()
+                .find_map(|e| match e {
+                    WorldEvent::Hit {
+                        shooter,
+                        target,
+                        damage,
+                        zone,
+                        weapon,
+                    } => Some((shooter, target, damage, zone, weapon)),
+                    _ => None,
+                })
+                .expect("Hit が出る");
+            assert_eq!((hit.0, hit.1), (0, 1));
+            assert!(hit.2 > 0.0, "HP 損失が入る");
+            assert_eq!(hit.3, zone);
+            assert_eq!(hit.4, WeaponKind::Pistol);
+        }
+    }
+
+    /*
+    {
+      "責務": { "weapon_kill_has_killer_and_weapon": "弾で HP が尽きた脱落は、撃破者と武器つきの原因になることを確かめる" },
+      "処理": ["HP を 0.1 にして 1 発当て、eliminate_dead で Eliminated を見る"]
+    }
+    */
+    #[test]
+    fn weapon_kill_has_killer_and_weapon() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        clear_obstacles(&mut w);
+        w.matching
+            .transition(MatchPhase::Exploring)
+            .expect("降下から探索へ");
+        w.players[1].mv.pos = Vec3 {
+            x: 5.0,
+            y: 400.0,
+            z: 0.0,
+        };
+        w.players[1].hp = 0.1;
+        w.apply_pellet(
+            0,
+            WeaponKind::Shotgun,
+            [0.0, 401.5, 0.0],
+            [1.0, 0.0, 0.0],
+            100.0,
+        );
+        w.eliminate_dead();
+        let elim = w
+            .take_events()
+            .into_iter()
+            .find(|e| matches!(e, WorldEvent::Eliminated { .. }))
+            .expect("Eliminated が出る");
+        assert_eq!(
+            elim,
+            WorldEvent::Eliminated {
+                victim: 1,
+                killer: Some(0),
+                cause: EliminationCause::Weapon(WeaponKind::Shotgun),
+            }
+        );
+    }
+
+    /*
+    {
+      "責務": { "storm_kill_has_no_killer": "ストームの外で HP が尽きた脱落は、撃破者なしの原因=ストームになることを確かめる" },
+      "処理": ["1 発当てた後（撃破者がいる状態）に、円の外で HP を 0 にしてストームを当て、Eliminated を見る"]
+    }
+    */
+    #[test]
+    fn storm_kill_has_no_killer() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        clear_obstacles(&mut w);
+        w.matching
+            .transition(MatchPhase::Exploring)
+            .expect("降下から探索へ");
+        // 先に別の者に当てられていても、致命傷はストームになる
+        w.players[1].mv.pos = Vec3 {
+            x: 5.0,
+            y: 400.0,
+            z: 0.0,
+        };
+        w.apply_pellet(
+            2,
+            WeaponKind::Pistol,
+            [0.0, 401.5, 0.0],
+            [1.0, 0.0, 0.0],
+            100.0,
+        );
+        let st = w.storm_now();
+        w.players[1].mv.pos = Vec3 {
+            x: st.circle.x + st.circle.radius + 1000.0,
+            y: 0.0,
+            z: st.circle.z,
+        };
+        w.players[1].hp = 0.0;
+        w.apply_storm();
+        w.eliminate_dead();
+        let elim = w
+            .take_events()
+            .into_iter()
+            .find(|e| matches!(e, WorldEvent::Eliminated { victim: 1, .. }))
+            .expect("Eliminated が出る");
+        assert_eq!(
+            elim,
+            WorldEvent::Eliminated {
+                victim: 1,
+                killer: None,
+                cause: EliminationCause::Storm
+            }
+        );
+    }
+
+    /*
+    {
+      "責務": { "remove_player_eliminates_and_ignores_input": "切断した人は探索中に脱落（原因=切断）になり、以後その人の入力とボット判断が効かないことを確かめる" },
+      "処理": [
+        "探索中に remove_player を呼び、Eliminated（原因=切断・撃破者なし）が出て生存数が減ることを見る",
+        "2 回目は false になる",
+        "その後に入力を与えて tick を進めても、位置・HP・直前のボット判断が変わらない"
+      ]
+    }
+    */
+    #[test]
+    fn remove_player_eliminates_and_ignores_input() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        w.matching
+            .transition(MatchPhase::Exploring)
+            .expect("降下から探索へ");
+        assert!(w.remove_player(1), "生存中の人は切断で脱落する");
+        let events = w.take_events();
+        assert!(events.contains(&WorldEvent::Eliminated {
+            victim: 1,
+            killer: None,
+            cause: EliminationCause::Disconnect,
+        }));
+        assert_eq!(w.alive_count(), 2);
+        assert!(!w.remove_player(1), "2 回目は生存中ではないので false");
+
+        let pos_before = w.players[1].mv.pos;
+        let hp_before = w.players[1].hp;
+        let bot_before = w.players[1].last_bot;
+        for _ in 0..120 {
+            w.step(&[PlayerInput {
+                id: 1,
+                fire: true,
+                move_dir: [1.0, 0.0],
+                ..Default::default()
+            }]);
+        }
+        assert_eq!(
+            w.players[1].mv.pos, pos_before,
+            "入力もボット判断も無いので動かない"
+        );
+        assert_eq!(w.players[1].hp, hp_before);
+        assert_eq!(
+            w.players[1].last_bot, bot_before,
+            "切断後はボット判断をしない"
+        );
+        assert!(!w.players[1].alive);
+    }
+
+    /*
+    {
+      "責務": { "remove_player_in_descent_settles_on_explore": "降下中に切断された人は、探索に入った時に脱落として確定することを確かめる" },
+      "処理": ["降下中は脱落を積まず生存者数も変えない", "探索に入るまで step し、切断の Eliminated が 1 回出ることを見る"]
+    }
+    */
+    #[test]
+    fn remove_player_in_descent_settles_on_explore() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        assert!(w.remove_player(1));
+        assert!(w.take_events().is_empty(), "降下中は脱落を積まない");
+        let mut disconnects = 0;
+        for _ in 0..7200 {
+            w.step(&[]);
+            disconnects += w
+                .take_events()
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        WorldEvent::Eliminated {
+                            victim: 1,
+                            cause: EliminationCause::Disconnect,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            if w.phase() != MatchPhase::Descent {
+                break;
+            }
+        }
+        assert_eq!(disconnects, 1, "切断の脱落は 1 回だけ出る");
+        assert_eq!(w.alive_count(), 2);
+    }
+
+    /*
+    {
+      "責務": { "remove_player_after_result_is_noop": "結果段階では remove_player が何もしないことを確かめる" },
+      "処理": ["生存者を切断で 1 人にして結果段階にし、その後の remove_player が false で、イベントも出ないことを見る"]
+    }
+    */
+    #[test]
+    fn remove_player_after_result_is_noop() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        w.matching
+            .transition(MatchPhase::Exploring)
+            .expect("降下から探索へ");
+        assert!(w.remove_player(1));
+        assert!(w.remove_player(2));
+        assert_eq!(w.phase(), MatchPhase::Result);
+        assert_eq!(w.winner(), Some(0));
+        let _ = w.take_events();
+        assert!(!w.remove_player(0), "結果段階では何もしない");
+        assert!(w.take_events().is_empty());
+        assert_eq!(w.winner(), Some(0));
+    }
+
+    /*
+    {
+      "責務": { "pickup_event_has_id_and_contents": "拾得の Picked に拾得物の番号と中身が入ることを確かめる" },
+      "処理": ["拾得物の位置に自分を置き、try_pickup で拾い、Picked の値を見る"]
+    }
+    */
+    #[test]
+    fn pickup_event_has_id_and_contents() {
+        let mut w = World::new(7, &[0, 1]).expect("参加者は有効");
+        let item = *w.loot.first().expect("拾得物が 1 つ以上ある");
+        w.players[0].mv.pos = Vec3 {
+            x: item.position[0],
+            y: item.position[1],
+            z: item.position[2],
+        };
+        w.try_pickup(0, item.id);
+        let picked = w
+            .take_events()
+            .into_iter()
+            .find(|e| matches!(e, WorldEvent::Picked { .. }))
+            .expect("Picked が出る");
+        assert_eq!(
+            picked,
+            WorldEvent::Picked {
+                player: 0,
+                item_id: item.kind.id(),
+                pickup_id: item.id,
+                contents: item.kind,
+            }
+        );
     }
 }

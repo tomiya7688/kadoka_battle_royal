@@ -5,6 +5,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use br_core::config::{AMMO_IDS, ARMOR_IDS, HEAL_IDS, WEAPON_IDS};
+use br_core::damage::HitZone;
+use br_core::loot::ItemKind;
 use br_core::match_state::MatchPhase;
 use br_core::protocol::{
     self, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle, ServerMessage, Snapshot,
@@ -13,7 +16,7 @@ use br_core::protocol::{
 use br_core::rng::DetRng;
 use br_core::units::{TICK_HZ, TICK_SECONDS};
 use br_core::weapons::WeaponKind;
-use br_core::world::{PlayerInput, StormInfo, World, WorldEvent};
+use br_core::world::{EliminationCause, PlayerInput, StormInfo, World, WorldEvent};
 use renet::ClientId;
 
 use crate::config::MatchSection;
@@ -29,6 +32,18 @@ const DEFAULT_MAX_INPUT_REPEAT: u32 = 5;
 const FLAG_ALIVE: u8 = 1;
 /// スナップショットの weapon で「武器なし」を表す値。
 const WEAPON_NONE: u8 = 255;
+
+/*
+{
+  "責務": { "NO_KILLER": "撃破者がいない脱落（ストーム・落下・切断）を表す KillEvent の killer の番号" },
+  "補足": [
+    "protocol.rs の KillEvent.killer は u8 で、撃破者なしを表す値が無いため 255 を使う",
+    "撃破者が u8 に収まらない時も id8 で 255 になるので、撃破者なしと区別できない（プレイヤー ID は通常 0〜7）",
+    "KillEvent.weapon は武器による脱落の時だけ武器の番号を入れ、それ以外は WEAPON_NONE（255）を入れる"
+  ]
+}
+*/
+const NO_KILLER: u8 = 255;
 
 /*
 {
@@ -373,15 +388,15 @@ impl RoomManager {
       "処理": [
         "参加していなければ何もしない",
         "待機中は外すだけ。人間が 0 人になったルームは破棄する",
-        "試合中は外すだけ。その選手は入力が無くなり World のボット判断で動く（脱落にはできない。下記の補足）",
+        "試合中は World::remove_player で、その選手を脱落（原因=切断）にする。以後その選手の入力とボット判断は無い",
         "試合中でも人間が 0 人になったルームは破棄する"
       ],
       "引数": { "client_id": "切断したクライアント ID" },
-      "副作用": { "状態": "対応を消し、必要ならルームを破棄する" },
-      "補足": ["World に脱落を指示する公開 API が無いため、試合中の切断は『脱落』ではなくボット化になる（後続で World に API を足す）"]
+      "副作用": { "状態": "対応を消し、必要ならルームを破棄する。試合中なら World の脱落が増える" },
+      "補足": ["脱落の通知（KillEvent）は次の tick で outbox に入る。人間が 0 人になったルームは、その前に破棄される"]
     }
     */
-    /// 切断されたクライアントを外す。
+    /// 切断されたクライアントを外す。試合中なら World で脱落させる。
     pub fn leave(&mut self, client_id: u64) {
         let Some(room_id) = self.client_room.remove(&client_id) else {
             return;
@@ -389,7 +404,11 @@ impl RoomManager {
         let Some(room) = self.rooms.get_mut(&room_id) else {
             return;
         };
-        room.members.remove(&client_id);
+        if let Some(member) = room.members.remove(&client_id) {
+            if let Some(world) = room.world.as_mut() {
+                world.remove_player(member.player_id);
+            }
+        }
         if room.members.is_empty() {
             self.discard_room(room_id);
         }
@@ -410,7 +429,10 @@ impl RoomManager {
     */
     /// 人間の入力を検査して、その人の入力キューへ溜める。
     pub fn submit_input(&mut self, client_id: u64, frames: &[InputFrame]) -> Result<(), RoomError> {
-        let room_id = *self.client_room.get(&client_id).ok_or(RoomError::NotJoined)?;
+        let room_id = *self
+            .client_room
+            .get(&client_id)
+            .ok_or(RoomError::NotJoined)?;
         let room = self.rooms.get_mut(&room_id).ok_or(RoomError::NotJoined)?;
         if room.world.is_none() {
             return Err(RoomError::NotRunning);
@@ -423,7 +445,10 @@ impl RoomManager {
                 count: frames.len(),
             });
         }
-        let member = room.members.get_mut(&client_id).ok_or(RoomError::NotJoined)?;
+        let member = room
+            .members
+            .get_mut(&client_id)
+            .ok_or(RoomError::NotJoined)?;
         for frame in frames {
             let input = to_player_input(member.player_id, frame);
             member.queue.push(frame.seq, input);
@@ -465,7 +490,8 @@ impl RoomManager {
                 room.elapsed_s += dt;
                 let humans = room.members.len() as u32;
                 let ready = humans >= cfg.min_humans
-                    && (room.elapsed_s >= cfg.start_delay_s as f32 || humans >= cfg.players_per_match);
+                    && (room.elapsed_s >= cfg.start_delay_s as f32
+                        || humans >= cfg.players_per_match);
                 if ready {
                     match start_world(room.seed, &room.members, &cfg) {
                         Some((world, ids)) => {
@@ -492,7 +518,10 @@ impl RoomManager {
                     room.placements.insert(id8(victim), placement);
                 }
                 for e in &events {
-                    if let WorldEvent::Eliminated { killer: Some(k), .. } = e {
+                    if let WorldEvent::Eliminated {
+                        killer: Some(k), ..
+                    } = e
+                    {
                         let count = room.kills.entry(id8(*k)).or_insert(0);
                         *count = count.saturating_add(1);
                     }
@@ -775,7 +804,9 @@ fn storm_state(info: &StormInfo) -> StormState {
         QuantCircle {
             cx: q.x,
             cz: q.z,
-            r: (radius / POS_STEP_M).round().clamp(0.0, f32::from(u16::MAX)) as u16,
+            r: (radius / POS_STEP_M)
+                .round()
+                .clamp(0.0, f32::from(u16::MAX)) as u16,
         }
     };
     StormState {
@@ -829,41 +860,116 @@ fn elimination_placements(events: &[WorldEvent], alive_after: usize) -> Vec<(u32
 
 /*
 {
+  "責務": { "body_part": "World の被弾部位を protocol の BodyPart にする" },
+  "引数": { "zone": "当たった部位（World の HitZone）" },
+  "戻り値": { "part": "protocol の部位" }
+}
+*/
+/// World の被弾部位を protocol の BodyPart にする。
+fn body_part(zone: HitZone) -> protocol::BodyPart {
+    match zone {
+        HitZone::Head => protocol::BodyPart::Head,
+        HitZone::Body => protocol::BodyPart::Body,
+        HitZone::Limb => protocol::BodyPart::Limb,
+    }
+}
+
+/*
+{
   "責務": { "hit_message": "World の被弾を protocol の HitEvent にする" },
   "処理": [
     "射手と被弾者を u8 にする",
     "HP 損失を四捨五入して u16 にする（負は 0、範囲超えは u16 の最大で止める）",
-    "部位と方向は WorldEvent に無いので、仮に Body と 0 を入れる（未取得）"
+    "部位は body_part で変える。方向は WorldEvent に無いので 0 を入れる（未取得）"
   ],
-  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失" },
+  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失", "zone": "当たった部位" },
   "戻り値": { "hit": "HitEvent" },
-  "補足": ["部位と方向は未取得。World が渡すようになったら差し替える（報告事項）"]
+  "補足": ["HitEvent に武器の欄は無いので、武器は送らない（World の WorldEvent::Hit.weapon は保持のみ）", "方向は未取得（報告事項）"]
 }
 */
-fn hit_message(shooter: u32, target: u32, damage: f32) -> protocol::HitEvent {
+fn hit_message(shooter: u32, target: u32, damage: f32, zone: HitZone) -> protocol::HitEvent {
     protocol::HitEvent {
         attacker: id8(shooter),
         victim: id8(target),
         damage: damage.round().clamp(0.0, f32::from(u16::MAX)) as u16,
-        part: protocol::BodyPart::Body,
+        part: body_part(zone),
         dir: 0,
     }
 }
 
 /*
 {
-  "責務": { "kill_message": "撃破を protocol の KillEvent にする" },
-  "引数": { "killer": "撃破者の ID", "victim": "脱落者の ID", "placement": "脱落者の順位" },
-  "戻り値": { "kill": "KillEvent" },
-  "補足": ["使用武器は WorldEvent に無いので、仮に 0 を入れる（未取得・報告事項）"]
+  "責務": { "kill_message": "脱落を protocol の KillEvent にする（撃破者なしの脱落も送る）" },
+  "処理": [
+    "killer は撃破者の ID。撃破者が無ければ NO_KILLER（255）",
+    "weapon は武器による脱落の時だけ武器の番号（WEAPON_IDS の添字と同じ）。それ以外は WEAPON_NONE",
+    "placement は脱落者の順位"
+  ],
+  "引数": { "killer": "撃破者の ID（無ければ None）", "victim": "脱落者の ID", "placement": "脱落者の順位", "cause": "脱落の原因" },
+  "戻り値": { "kill": "KillEvent" }
 }
 */
-fn kill_message(killer: u32, victim: u32, placement: u8) -> protocol::KillEvent {
+fn kill_message(
+    killer: Option<u32>,
+    victim: u32,
+    placement: u8,
+    cause: EliminationCause,
+) -> protocol::KillEvent {
+    let weapon = match cause {
+        EliminationCause::Weapon(w) => weapon_code(Some(w)),
+        EliminationCause::Storm | EliminationCause::Fall | EliminationCause::Disconnect => {
+            WEAPON_NONE
+        }
+    };
     protocol::KillEvent {
-        killer: id8(killer),
+        killer: killer.map_or(NO_KILLER, id8),
         victim: id8(victim),
         placement,
-        weapon: 0,
+        weapon,
+    }
+}
+
+/*
+{
+  "責務": { "item_slot": "拾得物の中身を protocol の ItemSlot にする" },
+  "処理": [
+    "item は WEAPON_IDS・AMMO_IDS・HEAL_IDS・ARMOR_IDS をこの順に連ねた列での添字（config の ID 一覧の添字）",
+    "count は弾薬なら発数（255 で止める）、それ以外は 1"
+  ],
+  "引数": { "kind": "拾得物の中身" },
+  "戻り値": { "slot": "所持品 1 スロット分。ID が一覧に無ければ item は 255" }
+}
+*/
+fn item_slot(kind: ItemKind) -> protocol::ItemSlot {
+    let id = kind.id();
+    let item = WEAPON_IDS
+        .iter()
+        .chain(AMMO_IDS.iter())
+        .chain(HEAL_IDS.iter())
+        .chain(ARMOR_IDS.iter())
+        .position(|&s| s == id)
+        .map_or(u8::MAX, |i| u8::try_from(i).unwrap_or(u8::MAX));
+    let count = match kind {
+        ItemKind::Ammo { amount, .. } => u8::try_from(amount).unwrap_or(u8::MAX),
+        _ => 1,
+    };
+    protocol::ItemSlot { item, count }
+}
+
+/*
+{
+  "責務": { "pickup_message": "拾得を protocol の PickupEvent にする" },
+  "処理": ["拾得物の番号と拾った人（u8）を入れる", "中身を所持品 1 スロットにして入れる"],
+  "引数": { "pickup_id": "拾得物の番号", "picker": "拾った人の ID", "contents": "中身" },
+  "戻り値": { "pickup": "PickupEvent" },
+  "補足": ["PickupEvent.contents は拾った本人にだけ送る決まり。ここでは送り先を知らないので Some を入れ、server.rs の配信で本人以外には外す必要がある（報告事項）"]
+}
+*/
+fn pickup_message(pickup_id: u32, picker: u32, contents: ItemKind) -> protocol::PickupEvent {
+    protocol::PickupEvent {
+        pickup_id,
+        picker: id8(picker),
+        contents: Some(item_slot(contents)),
     }
 }
 
@@ -871,14 +977,13 @@ fn kill_message(killer: u32, victim: u32, placement: u8) -> protocol::KillEvent 
 {
   "責務": { "convert_events": "1 tick ぶんの World のイベントを、送る形（ServerMessage）へ変える" },
   "処理": [
-    "Hit は HitEvent にする",
-    "Eliminated は killer が有る時だけ KillEvent にする（順位は elimination_placements で求める）",
-    "Picked は送らない（PickupEvent の拾得物 ID と中身が WorldEvent に無いため）",
+    "Hit は HitEvent にする（部位つき）",
+    "Eliminated は原因によらず KillEvent にする（撃破者なしは NO_KILLER。順位は elimination_placements で求める）",
+    "Picked は PickupEvent にする",
     "起きた順を保つ"
   ],
   "引数": { "events": "起きた順のイベント", "alive_after": "この tick の後の生存者数" },
-  "戻り値": { "messages": "送る形のメッセージ（起きた順）" },
-  "補足": ["killer が無い脱落（ストームなど）は KillEvent の型に表せないので送らない（報告事項）"]
+  "戻り値": { "messages": "送る形のメッセージ（起きた順）" }
 }
 */
 fn convert_events(events: &[WorldEvent], alive_after: usize) -> Vec<ServerMessage> {
@@ -887,19 +992,40 @@ fn convert_events(events: &[WorldEvent], alive_after: usize) -> Vec<ServerMessag
     let mut out = Vec::new();
     for e in events {
         match *e {
-            WorldEvent::Hit { shooter, target, damage } => {
-                out.push(ServerMessage::Hit(hit_message(shooter, target, damage)));
+            WorldEvent::Hit {
+                shooter,
+                target,
+                damage,
+                zone,
+                ..
+            } => {
+                out.push(ServerMessage::Hit(hit_message(
+                    shooter, target, damage, zone,
+                )));
             }
-            WorldEvent::Eliminated { victim, killer } => {
+            WorldEvent::Eliminated {
+                victim,
+                killer,
+                cause,
+            } => {
                 // 脱落ごとに順位が 1 つ対応する（elimination_placements と同じ並び）
                 let Some(&(_, placement)) = next_placement.next() else {
                     continue;
                 };
-                if let Some(k) = killer {
-                    out.push(ServerMessage::Kill(kill_message(k, victim, placement)));
-                }
+                out.push(ServerMessage::Kill(kill_message(
+                    killer, victim, placement, cause,
+                )));
             }
-            WorldEvent::Picked { .. } => {}
+            WorldEvent::Picked {
+                player,
+                pickup_id,
+                contents,
+                ..
+            } => {
+                out.push(ServerMessage::Pickup(pickup_message(
+                    pickup_id, player, contents,
+                )));
+            }
         }
     }
     out
@@ -1096,6 +1222,7 @@ mod tests {
     //! ルーム管理の参加・開始・入力変換・破棄のテスト。
 
     use super::*;
+    use br_core::loot::AmmoKind;
 
     /*
     {
@@ -1228,7 +1355,10 @@ mod tests {
         filled.tick(1.0 / 60.0);
         let snap = filled.build_snapshot(info.room_id).expect("試合中");
         assert_eq!(snap.players.len(), 4);
-        assert!(snap.players.iter().any(|p| u32::from(p.id) == info.player_id));
+        assert!(snap
+            .players
+            .iter()
+            .any(|p| u32::from(p.id) == info.player_id));
 
         let mut humans_only = RoomManager::new(&cfg(4, 1, false, 0, 1));
         let info = humans_only.join(1, "a").expect("参加できる");
@@ -1265,7 +1395,10 @@ mod tests {
     #[test]
     fn to_player_input_maps_aim_and_buttons() {
         // 視点の角度とボタンの対応を確かめる（量子化の往復で誤差は小さい）
-        let input = to_player_input(7, &frame(1, 0, 0, 90.0, 30.0, Buttons::FIRE | Buttons::DASH));
+        let input = to_player_input(
+            7,
+            &frame(1, 0, 0, 90.0, 30.0, Buttons::FIRE | Buttons::DASH),
+        );
         assert_eq!(input.id, 7);
         assert!(near(input.aim_yaw, std::f32::consts::FRAC_PI_2, 1e-3));
         assert!(near(input.aim_pitch, 30.0_f32.to_radians(), 1e-3));
@@ -1484,36 +1617,217 @@ mod tests {
 
     /*
     {
-      "責務": { "convert_events_keeps_hit_and_kill": "被弾と撃破の変換が値を落とさず、順位が脱落の直前の生存者数になることを確かめる" },
-      "処理": ["Hit・Kill の各フィールドを確かめる", "killer の無い脱落は KillEvent にしない", "Picked は送らない"]
+      "責務": { "convert_events_keeps_hit_and_kill": "被弾・撃破・拾得の変換が値を落とさず、順位が脱落の直前の生存者数になることを確かめる" },
+      "処理": [
+        "Hit の部位と、Kill の killer・武器・順位を確かめる",
+        "撃破者なしの脱落は killer が NO_KILLER、武器が WEAPON_NONE になる",
+        "Picked は PickupEvent になり、拾得物の番号・拾った人・中身が入る"
+      ]
     }
     */
     #[test]
     fn convert_events_keeps_hit_and_kill() {
         let events = [
-            WorldEvent::Hit { shooter: 0, target: 1, damage: 12.4 },
-            WorldEvent::Picked { player: 0, item_id: "ammo" },
-            WorldEvent::Eliminated { victim: 1, killer: Some(0) },
-            WorldEvent::Eliminated { victim: 2, killer: None },
+            WorldEvent::Hit {
+                shooter: 0,
+                target: 1,
+                damage: 12.4,
+                zone: HitZone::Head,
+                weapon: WeaponKind::Sniper,
+            },
+            WorldEvent::Picked {
+                player: 0,
+                item_id: "ammo_rifle",
+                pickup_id: 42,
+                contents: ItemKind::Ammo {
+                    kind: AmmoKind::Rifle,
+                    amount: 30,
+                },
+            },
+            WorldEvent::Eliminated {
+                victim: 1,
+                killer: Some(0),
+                cause: EliminationCause::Weapon(WeaponKind::Sniper),
+            },
+            WorldEvent::Eliminated {
+                victim: 2,
+                killer: None,
+                cause: EliminationCause::Storm,
+            },
         ];
         // この tick の後に 1 人が生存。脱落は 2 人なので、victim 1 の直前は 3 人、victim 2 の直前は 2 人
         let msgs = convert_events(&events, 1);
-        assert_eq!(msgs.len(), 2, "Hit と killer 有りの Kill だけ送る");
+        assert_eq!(msgs.len(), 4, "Hit・Pickup・Kill・Kill（撃破者なし）を送る");
         assert_eq!(
             msgs[0],
             ServerMessage::Hit(protocol::HitEvent {
                 attacker: 0,
                 victim: 1,
                 damage: 12,
-                part: protocol::BodyPart::Body,
+                part: protocol::BodyPart::Head,
                 dir: 0,
             })
         );
         assert_eq!(
             msgs[1],
-            ServerMessage::Kill(protocol::KillEvent { killer: 0, victim: 1, placement: 3, weapon: 0 })
+            ServerMessage::Pickup(protocol::PickupEvent {
+                pickup_id: 42,
+                picker: 0,
+                // 弾薬は武器 4 種の後。AMMO_IDS の 2 番目なので添字 5
+                contents: Some(protocol::ItemSlot { item: 5, count: 30 }),
+            })
+        );
+        assert_eq!(
+            msgs[2],
+            ServerMessage::Kill(protocol::KillEvent {
+                killer: 0,
+                victim: 1,
+                placement: 3,
+                weapon: 3
+            })
+        );
+        assert_eq!(
+            msgs[3],
+            ServerMessage::Kill(protocol::KillEvent {
+                killer: NO_KILLER,
+                victim: 2,
+                placement: 2,
+                weapon: WEAPON_NONE,
+            })
         );
         assert_eq!(elimination_placements(&events, 1), vec![(1, 3), (2, 2)]);
+    }
+
+    /*
+    {
+      "責務": { "convert_events_non_weapon_kill_has_no_killer": "落下と切断の脱落も KillEvent になり、撃破者なし（255）と武器なし（255）で送られることを確かめる" },
+      "処理": ["Fall と Disconnect の Eliminated を変換し、killer・weapon が 255 になることを見る"]
+    }
+    */
+    #[test]
+    fn convert_events_non_weapon_kill_has_no_killer() {
+        let events = [
+            WorldEvent::Eliminated {
+                victim: 3,
+                killer: None,
+                cause: EliminationCause::Fall,
+            },
+            WorldEvent::Eliminated {
+                victim: 4,
+                killer: None,
+                cause: EliminationCause::Disconnect,
+            },
+        ];
+        let msgs = convert_events(&events, 0);
+        assert_eq!(
+            msgs,
+            vec![
+                ServerMessage::Kill(protocol::KillEvent {
+                    killer: NO_KILLER,
+                    victim: 3,
+                    placement: 2,
+                    weapon: WEAPON_NONE,
+                }),
+                ServerMessage::Kill(protocol::KillEvent {
+                    killer: NO_KILLER,
+                    victim: 4,
+                    placement: 1,
+                    weapon: WEAPON_NONE,
+                }),
+            ]
+        );
+    }
+
+    /*
+    {
+      "責務": { "item_slot_uses_config_index": "拾得物の中身が config の ID 一覧の添字（武器・弾薬・回復・防具の順に連ねた列）になることを確かめる" },
+      "処理": ["武器・弾薬・回復・防具の代表を変換し、添字と個数を見る"]
+    }
+    */
+    #[test]
+    fn item_slot_uses_config_index() {
+        use br_core::loot::{ArmorKind, HealKind, WeaponKind as LootWeapon};
+        let cases = [
+            (ItemKind::Weapon(LootWeapon::Pistol), 0, 1),
+            (ItemKind::Weapon(LootWeapon::Sniper), 3, 1),
+            (
+                ItemKind::Ammo {
+                    kind: AmmoKind::Pistol,
+                    amount: 12,
+                },
+                4,
+                12,
+            ),
+            (
+                ItemKind::Ammo {
+                    kind: AmmoKind::Sniper,
+                    amount: 500,
+                },
+                7,
+                255,
+            ),
+            (ItemKind::Heal(HealKind::Bandage), 8, 1),
+            (ItemKind::Heal(HealKind::Booster), 11, 1),
+            (ItemKind::Armor(ArmorKind::Light), 12, 1),
+            (ItemKind::Armor(ArmorKind::Heavy), 13, 1),
+        ];
+        for (kind, item, count) in cases {
+            assert_eq!(
+                item_slot(kind),
+                protocol::ItemSlot { item, count },
+                "{kind:?}"
+            );
+        }
+    }
+
+    /*
+    {
+      "責務": { "leave_during_match_sends_disconnect_kill": "試合中に抜けた人は World で脱落（原因=切断）になり、撃破者なしの KillEvent が送られることを確かめる" },
+      "処理": [
+        "人間 2 人で試合を始め、1 人が leave する",
+        "tick を進めて drain_events で集め、切断の KillEvent（killer・weapon が 255、victim が抜けた人）が出ることを見る",
+        "試合が結果まで進んだところで止める"
+      ],
+      "補足": ["降下中の切断は、探索に入った tick で脱落として送られる"]
+    }
+    */
+    #[test]
+    fn leave_during_match_sends_disconnect_kill() {
+        let mut m = RoomManager::new(&cfg(2, 1, false, 0, 2));
+        let a = m.join(1, "a").expect("参加できる");
+        m.join(2, "b").expect("参加できる");
+        let room_id = a.room_id;
+        let leaver = u8::try_from(a.player_id).expect("ID は u8 に収まる");
+        // 1 tick で試合を始める（人間 2 人なので開始条件を満たす）
+        m.tick(1.0 / 60.0);
+        assert!(
+            m.rooms
+                .get(&room_id)
+                .and_then(|r| r.world.as_ref())
+                .is_some(),
+            "試合が始まっている"
+        );
+        m.leave(1);
+
+        let mut kills: Vec<protocol::KillEvent> = Vec::new();
+        let max_ticks: u32 = 60 * 800;
+        for _ in 0..max_ticks {
+            m.tick(1.0 / 60.0);
+            for msg in m.drain_events(room_id) {
+                if let ServerMessage::Kill(k) = msg {
+                    kills.push(k);
+                }
+            }
+            if m.rooms.get(&room_id).is_none_or(|r| r.finished) {
+                break;
+            }
+        }
+        assert!(
+            kills
+                .iter()
+                .any(|k| k.victim == leaver && k.killer == NO_KILLER && k.weapon == WEAPON_NONE),
+            "切断の脱落が撃破者なしの KillEvent で送られる: {kills:?}"
+        );
     }
 
     /*
@@ -1531,9 +1845,21 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                protocol::PlacementRow { player_id: 0, placement: 1, kills: 1 },
-                protocol::PlacementRow { player_id: 1, placement: 1, kills: 0 },
-                protocol::PlacementRow { player_id: 2, placement: 2, kills: 0 },
+                protocol::PlacementRow {
+                    player_id: 0,
+                    placement: 1,
+                    kills: 1
+                },
+                protocol::PlacementRow {
+                    player_id: 1,
+                    placement: 1,
+                    kills: 0
+                },
+                protocol::PlacementRow {
+                    player_id: 2,
+                    placement: 2,
+                    kills: 0
+                },
             ]
         );
     }
