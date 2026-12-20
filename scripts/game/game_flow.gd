@@ -7,7 +7,9 @@
 #     "_hud": "撃破表示などを出す HUD（build_views で作る）",
 #     "_loot_view": "拾得物の箱の表示（build_views で作る）",
 #     "_input": "自分の入力を集める PlayerInput（build_views で作る）",
-#     "_tick_acc": "tick に変換しきれていないフレーム時間の蓄積（秒）"
+#     "_tick_acc": "tick に変換しきれていないフレーム時間の蓄積（秒）",
+#     "_self_out_s": "自分が脱落した時点の試合経過秒（未脱落は -1）",
+#     "_self_rank": "自分が脱落した時の順位（脱落時の生存者数＋1。未脱落は -1）"
 #   },
 #   "処理": [
 #     "main.gd から GameSource と出どころの種類を受け取る",
@@ -80,6 +82,8 @@ var _kills: int = 0
 var _damage_dealt: float = 0.0
 # 自分が脱落した時点の試合経過秒。脱落していなければ -1
 var _self_out_s: float = -1.0
+# 自分が脱落した時の順位（脱落後の生存者数＋1。1位は勝者）。脱落していなければ -1
+var _self_rank: int = -1
 
 # {
 #   "責務": { "set_source": "試合に使う GameSource と出どころの種類を登録する" },
@@ -370,12 +374,12 @@ func _match_over() -> bool:
 #   "処理": [
 #     "生存時間は、脱落していればその時点、生き残っていれば試合の経過秒にする",
 #     "生存者が1人で自分が生きていれば、勝者は自分（ID 0）、順位は1位にする",
-#     "それ以外は順位と勝者を入れない（未接続。結果画面では『-』や『順位: -』と表示する）"
+#     "自分が脱落していれば、脱落時に求めた順位（_self_rank）を入れる（勝者は未確定のため入れない）"
 #   ],
 #   "引数": {},
 #   "戻り値": { "result": "rank（勝った時のみ）・kills・survived_s・damage_dealt・winner_id（勝った時のみ）を持つ辞書" },
 #   "副作用": {},
-#   "補足": ["順位は Rust の placements が GDScript に出ていないため未接続。勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない"]
+#   "補足": ["順位は脱落時の生存者数から求める（Rust の placements は GDScript に出ていないため）。勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない"]
 # }
 func _build_result() -> Dictionary:
 	var state: Dictionary = _source.call("get_self_state")
@@ -389,6 +393,8 @@ func _build_result() -> Dictionary:
 	if won:
 		result["rank"] = 1
 		result["winner_id"] = SELF_ID
+	elif _self_rank > 0:
+		result["rank"] = _self_rank
 	return result
 
 # {
@@ -422,22 +428,57 @@ func _refresh_hud() -> void:
 	_hud.apply_state(_source.call("get_self_state"))
 
 # {
-#   "責務": { "pump_events": "GameSource の take_events を1回呼び、取り出したイベントを順に振り分ける" },
+#   "責務": { "pump_events": "GameSource の take_events を1回呼び、取り出したイベントを順に振り分け、自分の脱落の順位を求める" },
 #   "処理": [
 #     "_source が無い、または take_events を持たないなら何もしない",
-#     "取り出した各イベントを dispatch_event に渡す"
+#     "取り出した各イベントを dispatch_event に渡す",
+#     "自分が脱落したイベントなら、現在の生存者数に、同じ取り出しで後に続く脱落数を足し、1 を足して順位にする（_self_rank）"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "HUD・LootView": "イベントに応じて表示を変える", "source": "take_events により取り出したイベントは source から消える" },
-#   "補足": ["take_events は取り出すと消えるため、試合の中でこの関数だけが呼ぶ"]
+#   "副作用": {
+#     "HUD・LootView": "イベントに応じて表示を変える",
+#     "source": "take_events により取り出したイベントは source から消える",
+#     "_self_rank": "自分が脱落した時に順位を入れる（未脱落の間は -1 のまま）"
+#   },
+#   "補足": ["take_events は取り出すと消えるため、試合の中でこの関数だけが呼ぶ", "順位は既存の get_self_state の alive_count だけで求める（新しい Rust の API は使わない）"]
 # }
 func pump_events() -> void:
 	if _source == null or not _source.has_method("take_events"):
 		return
 	var events: Array = _source.call("take_events")
-	for ev in events:
+	for i in range(events.size()):
+		var ev: Dictionary = events[i]
 		dispatch_event(ev)
+		if _self_rank < 0 and String(ev.get("type", "")) == "eliminated" and int(ev.get("victim", -1)) == SELF_ID:
+			_self_rank = _rank_at_self_out(events, i)
+
+# {
+#   "責務": { "_rank_at_self_out": "自分の脱落時の順位を、現在の生存者数と後に続く脱落数から求める" },
+#   "処理": [
+#     "get_self_state の alive_count（現在の生存者数）を読む",
+#     "同じ取り出しで、自分の脱落（index）より後にある eliminated の数を数える",
+#     "生存者数に後続の脱落数を足し、1 を足す（脱落の直後の生存者数＋自分）"
+#   ],
+#   "引数": {
+#     "events": "take_events が返したイベントの配列",
+#     "index": "自分の脱落イベントの位置"
+#   },
+#   "戻り値": { "rank": "自分の脱落時の順位" },
+#   "副作用": {},
+#   "補足": ["順位は1位が勝者。生存者数が読めない時は 0 を返し、結果側で順位を入れない"]
+# }
+func _rank_at_self_out(events: Array, index: int) -> int:
+	var state: Dictionary = _source.call("get_self_state")
+	var alive := int(state.get("alive_count", 0))
+	if alive <= 0:
+		return 0
+	var later := 0
+	for j in range(index + 1, events.size()):
+		var ev: Dictionary = events[j]
+		if String(ev.get("type", "")) == "eliminated":
+			later += 1
+	return alive + later + 1
 
 # {
 #   "責務": { "dispatch_event": "試合のイベント1件を、担当の表示と結果の集計へ振り分ける" },
@@ -454,7 +495,8 @@ func pump_events() -> void:
 #     "LootView": "拾われた箱が消える",
 #     "_kills": "自分の撃破なら増える",
 #     "_damage_dealt": "自分の与ダメージなら増える",
-#     "_self_out_s": "自分が脱落した時に経過秒を入れる"
+#     "_self_out_s": "自分が脱落した時に経過秒を入れる",
+#     "_self_rank": "自分が脱落した時に順位を入れる（pump_events の _rank_at_self_out）"
 #   },
 #   "補足": [
 #     "被弾（hit）の方向は撃った者の位置から求める必要があるため、HUD へは振り分けない（未接続）",
