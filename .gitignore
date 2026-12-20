@@ -8,3 +8,9 @@
 target/
 /bin/
 /dist/
+
+# 担当用の一時作業ツリー（コミットしない）
+/.claude/worktrees/
+
+# 使用割合の台帳（端末ごとの状態。コミットしない）
+/.claude/state/
