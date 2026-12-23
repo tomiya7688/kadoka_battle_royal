@@ -789,7 +789,7 @@ fn event_dict(msg: ServerMessage, self_id: Option<u8>) -> Option<VarDictionary> 
             d.set("shooter", i64::from(h.attacker));
             d.set("target", i64::from(h.victim));
             d.set("damage", i64::from(h.damage));
-            // 射手の向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
+            // 射手から被弾者へ向かう向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
             d.set("dir", i64::from(h.dir));
         }
         ServerMessage::Kill(k) => {

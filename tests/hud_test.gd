@@ -116,7 +116,7 @@ func test_hit_marker_expires() -> void:
 #     "方向付きの被弾で角度が入ったマーカーが1件増えることを検査する",
 #     "方向なしの被弾で角度が NAN のマーカーが1件増えることを検査する",
 #     "表示秒数の途中では残り、過ぎると両方とも消えることを検査する",
-#     "自分の yaw と dir（射手の照準の向き）から視点基準の角度（yaw - dir）を求める計算を検査する（dir が無い時と yaw が無い時は NAN）",
+#     "自分の yaw と dir（射手から被弾者へ向かう向き）から視点基準の角度（yaw - dir）を求める計算を検査する（dir が無い時と yaw が無い時は NAN）",
 #     "Godot の Basis から求めた画面の前・右との内積と、同じ角度になることを検査する"
 #   ],
 #   "引数": {},
@@ -136,13 +136,13 @@ func test_hit_marker_state() -> void:
 	check(hud._hits.is_empty(), "表示秒数を過ぎると両方とも消える")
 	hud.free()
 	# 視点基準の角度は 自分の yaw - dir。yaw 0 の画面の前方は -z、右は +x。
-	# dir 192（照準は -x）の射手は +x 側なので右。yaw PI/2（前方は -x）なら真後ろ
+	# dir 192（射手から自分へ -x）の射手は +x 側なので右。yaw PI/2（前方は -x）なら真後ろ
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, 0.0), PI / 2.0), "dir 192 は右（PI/2）")
 	var back: float = GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, PI / 2.0)
 	check(_near(absf(back), PI), "yaw PI/2 で dir 192 は真後ろ（±PI）")
-	# 照準 dir 0（+z）の射手は -z 側で前方
+	# dir 0（+z）の射手は -z 側で前方
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 0}, 0.0), 0.0), "dir 0 は前方（0）")
-	# 照準 dir 64（+x）の射手は -x 側で左
+	# dir 64（+x）の射手は -x 側で左
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, 0.0), -PI / 2.0), "dir 64 は左（-PI/2）")
 	# Godot の回転から求めた画面の前・右と突き合わせる
 	for yaw in [-2.5, -0.7, 0.0, 1.1, 2.9]:

@@ -8,6 +8,7 @@ use godot::prelude::*;
 
 use br_core::loot::PICKUP_RANGE_M;
 use br_core::map::ISLAND_HALF;
+use br_core::protocol::quantize_yaw8;
 use br_core::weapons;
 use br_core::world::{PlayerInput, SelfView, StormInfo, World, WorldEvent};
 
@@ -366,11 +367,12 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
 /*
 {
   "責務": { "event_dict": "WorldEvent を GDScript のイベント辞書に変える" },
-  "処理": ["種類ごとに type を付け、値を Godot の型にする", "撃破者が無い（ストームなど）場合の killer は -1"],
+  "処理": ["種類ごとに type を付け、値を Godot の型にする", "被弾の dir はラジアンから online と同じ 8bit の yaw に量子化する", "撃破者が無い（ストームなど）場合の killer は -1"],
   "引数": { "event": "イベント" },
   "戻り値": { "dict": "イベントの辞書" }
 }
 */
+/// WorldEvent を GDScript のイベント辞書に変える。
 fn event_dict(event: WorldEvent) -> VarDictionary {
     let mut dict = VarDictionary::new();
     match event {
@@ -385,8 +387,9 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
             dict.set("shooter", i64::from(shooter));
             dict.set("target", i64::from(target));
             dict.set("damage", f64::from(damage));
-            // 射手の向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
-            dict.set("dir", i64::from(dir));
+            // 射手から被弾者へ向かう向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
+            let code = quantize_yaw8(dir.to_degrees());
+            dict.set("dir", i64::from(code));
         }
         WorldEvent::Eliminated { victim, killer, .. } => {
             dict.set("type", "eliminated");

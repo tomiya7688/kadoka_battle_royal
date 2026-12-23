@@ -19,7 +19,6 @@ use crate::match_state::{Elimination, MatchError, MatchPhase, MatchState};
 use crate::movement::{
     self, MoveInput, MoveMode, MoveState, MoveWorld, Vec3, PLAYER_HEIGHT, PLAYER_RADIUS,
 };
-use crate::protocol::quantize_yaw8;
 use crate::rng::DetRng;
 use crate::storm::{StormPlan, StormState, STORM_STAGES};
 use crate::units::{TICK_HZ, TICK_SECONDS};
@@ -381,7 +380,7 @@ pub enum EliminationCause {
 {
   "責務": { "WorldEvent": "tick の中で起きた出来事（撃破・被弾・拾得）を呼び出し側へ渡す" },
   "バリアント": {
-    "Hit": "弾が当たった（shooter が target に damage の HP 損失を与えた。zone は当たった部位、weapon は撃った武器）",
+    "Hit": "弾が当たった（shooter が target に damage の HP 損失を与えた。zone は当たった部位、weapon は撃った武器、dir は射手から被弾者へ向かう水平方向の向き）",
     "Eliminated": "脱落した（killer は武器による脱落の撃破者。武器以外の原因では None。cause は原因）",
     "Picked": "拾得物を拾った（item_id は固定のアイテムID、pickup_id は拾得物の番号、contents は中身）"
   }
@@ -401,8 +400,8 @@ pub enum WorldEvent {
         zone: HitZone,
         /// 撃った武器。
         weapon: WeaponKind,
-        /// 射手の向き（yaw の 8bit 量子化。0=+z、64=+x、128=-z、192=-x）。
-        dir: u8,
+        /// 射手から被弾者へ向かう水平方向の向き（ラジアン、+z が 0、x 方向が正）。hit_yaw で求める。
+        dir: f32,
     },
     /// 脱落した。
     Eliminated {
@@ -1315,10 +1314,9 @@ impl World {
             p.fire_cooldown = secs_to_ticks(spec.fire_interval_s);
             [p.mv.pos.x, p.mv.pos.y + EYE_HEIGHT, p.mv.pos.z]
         };
-        let yaw_code = quantize_yaw8(finite(cmd.aim_yaw).to_degrees());
         for _ in 0..spec.pellets {
             let dir = weapons::perturb_direction(base, spread, &mut self.rng);
-            self.apply_pellet(i, w, origin, dir, spec.range_m, yaw_code);
+            self.apply_pellet(i, w, origin, dir, spec.range_m);
         }
     }
 
@@ -1331,7 +1329,7 @@ impl World {
         "当たった高さで頭か胴かを決め、hit_damage と apply_damage で HP と防具を減らす",
         "与えたダメージを射撃者の合計に足す"
       ],
-      "引数": { "shooter": "射撃者の添字", "w": "武器", "origin": "発射位置", "dir": "弾丸の向き（単位ベクトル）", "range": "射程（m）", "yaw_code": "射手の向き（yaw の 8bit）。被弾イベントの dir に入る" },
+      "引数": { "shooter": "射撃者の添字", "w": "武器", "origin": "発射位置", "dir": "弾丸の向き（単位ベクトル）", "range": "射程（m）" },
       "副作用": { "players": "敵の HP・防具と射撃者の与ダメージが変わる" }
     }
     */
@@ -1343,7 +1341,6 @@ impl World {
         origin: [f32; 3],
         dir: [f32; 3],
         range: f32,
-        yaw_code: u8,
     ) {
         let ray = Ray::new(origin, dir);
         let mut best: Option<(usize, f32)> = None;
@@ -1378,6 +1375,7 @@ impl World {
             HitZone::Body
         };
         let amount = hit_damage(w, d, zone);
+        let dir = Self::hit_yaw(self.players[shooter].mv.pos, self.players[j].mv.pos);
         let (hp, armor) = (self.players[j].hp, self.players[j].armor);
         let out = apply_damage(hp, armor, amount);
         self.players[j].hp = out.hp;
@@ -1395,8 +1393,22 @@ impl World {
             damage: out.hp_loss,
             zone,
             weapon: w,
-            dir: yaw_code,
+            dir,
         });
+    }
+
+    /*
+    {
+      "責務": { "hit_yaw": "射手から被弾者へ向かう水平方向の向きを、yaw と同じ規則（+z が 0、x 方向が正）でラジアンにする" },
+      "処理": ["水平の差 (to.x - from.x, to.z - from.z) の atan2 を返す（y は使わない）"],
+      "引数": { "from": "射手の足元位置", "to": "被弾者の足元位置" },
+      "戻り値": { "yaw": "向き（ラジアン、-π〜π）" },
+      "補足": ["同じ位置のときは atan2(0, 0) の 0 を返す", "絶対の向き（世界座標）で、被弾者の向きには依らない"]
+    }
+    */
+    /// 射手から被弾者へ向かう水平方向の向きを求める。
+    fn hit_yaw(from: Vec3, to: Vec3) -> f32 {
+        libm::atan2f(to.x - from.x, to.z - from.z)
     }
 
     /*
@@ -1945,7 +1957,6 @@ mod readout_tests {
                 [0.0, origin_y, 0.0],
                 [1.0, 0.0, 0.0],
                 100.0,
-                64,
             );
             let hit = w
                 .take_events()
@@ -1957,16 +1968,70 @@ mod readout_tests {
                         damage,
                         zone,
                         weapon,
-                        dir,
-                    } => Some((shooter, target, damage, zone, weapon, dir)),
+                        ..
+                    } => Some((shooter, target, damage, zone, weapon)),
                     _ => None,
                 })
                 .expect("Hit が出る");
             assert_eq!((hit.0, hit.1), (0, 1));
-            assert_eq!(hit.5, 64, "射手の向き（+x 向きの 64）が被弾イベントに入る");
             assert!(hit.2 > 0.0, "HP 損失が入る");
             assert_eq!(hit.3, zone);
             assert_eq!(hit.4, WeaponKind::Pistol);
+        }
+    }
+
+    /*
+    {
+      "責務": { "hit_dir_is_yaw_from_shooter_to_victim": "被弾の向きが、射手から被弾者へ向かう水平の yaw（正面 +z・右 +x・後ろ -z・左 -x）になることを確かめる" },
+      "処理": ["射手と被弾者を同じ高さに置き、4 方向に 1 発ずつ当てて Hit の dir を見る"]
+    }
+    */
+    #[test]
+    fn hit_dir_is_yaw_from_shooter_to_victim() {
+        use core::f32::consts::{FRAC_PI_2, PI};
+        // ([dx, dz] は射手から被弾者への水平の差、期待する yaw（ラジアン）)
+        let cases = [
+            ([0.0_f32, 5.0], 0.0_f32),
+            ([5.0, 0.0], FRAC_PI_2),
+            ([0.0, -5.0], PI),
+            ([-5.0, 0.0], -FRAC_PI_2),
+        ];
+        for ([dx, dz], expected) in cases {
+            let mut w = World::new(7, &[0, 1]).expect("参加者は有効");
+            clear_obstacles(&mut w);
+            let base_y = 400.0;
+            w.players[0].mv.pos = Vec3 {
+                x: 0.0,
+                y: base_y,
+                z: 0.0,
+            };
+            w.players[1].mv.pos = Vec3 {
+                x: dx,
+                y: base_y,
+                z: dz,
+            };
+            w.players[1].hp = w.max_hp;
+            w.events.clear();
+            let len = libm::sqrtf(dx * dx + dz * dz);
+            w.apply_pellet(
+                0,
+                WeaponKind::Pistol,
+                [0.0, base_y + 1.0, 0.0],
+                [dx / len, 0.0, dz / len],
+                100.0,
+            );
+            let dir = w
+                .take_events()
+                .into_iter()
+                .find_map(|e| match e {
+                    WorldEvent::Hit { dir, .. } => Some(dir),
+                    _ => None,
+                })
+                .expect("Hit が出る");
+            assert!(
+                (dir - expected).abs() < 1e-5,
+                "([{dx}, {dz}]) の向きは {expected}、実際は {dir}"
+            );
         }
     }
 
@@ -1995,7 +2060,6 @@ mod readout_tests {
             [0.0, 401.5, 0.0],
             [1.0, 0.0, 0.0],
             100.0,
-            0,
         );
         w.eliminate_dead();
         let elim = w
@@ -2038,7 +2102,6 @@ mod readout_tests {
             [0.0, 401.5, 0.0],
             [1.0, 0.0, 0.0],
             100.0,
-            0,
         );
         let st = w.storm_now();
         w.players[1].mv.pos = Vec3 {

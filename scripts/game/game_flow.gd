@@ -592,7 +592,7 @@ func _confirmed_rank() -> int:
 #     "_self_rank": "自分が脱落し placement があった時に順位を入れる（pump_events）"
 #   },
 #   "補足": [
-#     "hit イベントは dir（射手の向き・8bit）を持つ。dir と自分の yaw が取れれば方向付きのマーカーになり、取れなければ中央の赤い枠になる",
+#     "hit イベントは dir（射手から被弾者へ向かう向き・8bit）を持つ。dir と自分の yaw が取れれば方向付きのマーカーになり、取れなければ中央の赤い枠になる",
 #     "自分の ID は _self_id（offline は 0、online はサーバーが割り当てた player_id）"
 #   ]
 # }
@@ -663,11 +663,11 @@ func _show_hit_marker(ev: Dictionary) -> void:
 #   "責務": { "hit_relative_angle": "被弾者の視点から見た射手の方向の角度を求める（純粋な計算）" },
 #   "処理": [
 #     "ev に dir が無いか、自分の yaw が NAN なら NAN を返す",
-#     "dir（8bit・射手の照準の向き）をラジアンに戻す（360 / 256 度刻み）",
-#     "自分の yaw から射手の照準の向きを引き、-PI〜PI に折り返す"
+#     "dir（8bit・射手から被弾者へ向かう水平の向き）をラジアンに戻す（360 / 256 度刻み）",
+#     "自分の yaw から dir を引き、-PI〜PI に折り返す"
 #   ],
 #   "引数": {
-#     "ev": "hit イベントの辞書（dir は射手の照準の向き・任意の 8bit 整数）",
+#     "ev": "hit イベントの辞書（dir は射手から被弾者へ向かう水平の向き・任意の 8bit 整数）",
 #     "self_yaw_rad": "自分の向き（ラジアン）。PlayerInput が Node3D の rotation.y に入れる yaw。取れなければ NAN"
 #   },
 #   "戻り値": { "angle": "画面の前方を 0 とした射手の方向（ラジアン・時計回りが正）。求まらなければ NAN" },
@@ -675,7 +675,7 @@ func _show_hit_marker(ev: Dictionary) -> void:
 #   "補足": [
 #     "根拠1: get_self_state の yaw は画面の向き（player_input.gd と同じ系）で、br_core の向きとの変換は br_gdext が行う",
 #     "根拠2: 画面の前方は (x,z)=(-sin yaw, -cos yaw)、右は (cos yaw, -sin yaw)（Godot の rotation.y とカメラの -Z）",
-#     "根拠3: Rust の照準は (sin dir, cos dir) なので、射手の方向はその逆の (-sin dir, -cos dir)",
+#     "根拠3: Rust の dir の向きは (sin dir, cos dir) なので、射手の方向はその逆の (-sin dir, -cos dir)",
 #     "根拠2と3の内積から、前成分は cos(yaw - dir)、右成分は sin(yaw - dir) となり、角度は yaw - dir",
 #     "補足: br_core へ渡す向きは画面の向き＋180 度（flip_yaw_rad）で、dir は br_core の向きのまま届くため、この式は画面の向きを使う"
 #   ]
