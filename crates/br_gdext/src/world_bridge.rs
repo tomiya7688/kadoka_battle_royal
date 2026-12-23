@@ -193,6 +193,22 @@ impl BrWorld {
 
     /*
     {
+      "責務": { "get_self_rank": "自分の確定した順位を返す（Rust の placement と同じ値）" },
+      "戻り値": { "rank": "自分の順位（1 が優勝）。未確定、または試合が無い時は -1" },
+      "補足": ["脱落時に確定した順位と、優勝者の 1 位を返す。GDScript では推定しない"]
+    }
+    */
+    /// 自分の確定した順位を返す（未確定なら -1）。
+    #[func]
+    fn get_self_rank(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.rank_of(SELF_ID))
+            .map_or(-1, i64::from)
+    }
+
+    /*
+    {
       "責務": { "get_others": "見えている他の参加者の状態を辞書の配列で返す" },
       "戻り値": { "others": "他者の辞書の配列。キーは id・position（Vector3）・hp。見えていない者は含まない" },
       "補足": ["視線は World の判定（壁・木・岩で遮られない距離内）に従う"]

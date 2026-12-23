@@ -118,34 +118,33 @@ func test_hud_receives_self_state() -> void:
 	flow.free()
 
 # {
-#   "責務": { "test_rank_at_self_out_counts_later_eliminations": "自分の脱落時の順位が、生存者数と後に続く脱落数から正しく求まることを検査する" },
+#   "責務": { "test_confirmed_rank_follows_rust": "結果の順位が Rust の確定順位（get_self_rank・脱落イベントの placement）から取られ、取れない時は rank を入れないことを検査する" },
 #   "処理": [
-#     "get_self_state の alive_count を返す最小の source を作り、_source に入れる",
-#     "生存者5人のとき、後に脱落が1件ある位置の順位が 7 になることを検査する（5 + 1 + 1）",
-#     "後に脱落が無い位置の順位が 6 になることを検査する（5 + 0 + 1）",
-#     "生存者が0人の時は 0 を返すことを検査する"
+#     "get_self_rank が 4 を返す最小の source で、_confirmed_rank と結果の rank が 4 になることを検査する",
+#     "get_self_rank が -1 を返し、脱落イベントの placement が 6 なら、順位は 6 になることを検査する",
+#     "どちらも取れなければ、結果に rank のキーが入らないことを検査する"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
 #   "副作用": { "failures": "順位が期待と違う時に記録される" }
 # }
-func test_rank_at_self_out_counts_later_eliminations() -> void:
-	# alive_count だけを返す最小の source を GDScript で作る
+func test_confirmed_rank_follows_rust() -> void:
+	# get_self_rank と生存者数を返す最小の source を GDScript で作る
 	var src_script := GDScript.new()
-	src_script.source_code = "extends RefCounted\nvar alive := 5\nfunc get_self_state() -> Dictionary:\n\treturn {\"alive_count\": alive}\n"
+	src_script.source_code = "extends RefCounted\nvar rank := 4\nfunc get_self_rank() -> int:\n\treturn rank\nfunc get_self_state() -> Dictionary:\n\treturn {\"alive\": false, \"alive_count\": 3}\nfunc tick() -> int:\n\treturn 0\n"
 	src_script.reload()
 	var src = src_script.new()
 	var flow = FLOW_SCRIPT.new()
 	flow._source = src
-	var events := [
-		{"type": "eliminated", "victim": 3, "killer": 1},
-		{"type": "hit", "shooter": 1},
-		{"type": "eliminated", "victim": 4, "killer": 2},
-	]
-	check(int(flow._rank_at_self_out(events, 0)) == 7, "後に脱落が1件あれば順位は 7 になる")
-	check(int(flow._rank_at_self_out(events, 2)) == 6, "後に脱落が無ければ順位は 6 になる")
-	src.alive = 0
-	check(int(flow._rank_at_self_out(events, 0)) == 0, "生存者が0人なら順位は 0 になる")
+	check(flow._confirmed_rank() == 4, "get_self_rank が 4 なら確定順位は 4 になる")
+	check(int(flow._build_result().get("rank", -1)) == 4, "確定順位が取れれば結果の rank は 4 になる")
+	src.rank = -1
+	flow._self_rank = 6
+	check(flow._confirmed_rank() == 6, "get_self_rank が -1 なら脱落イベントの placement（6）を使う")
+	check(int(flow._build_result().get("rank", -1)) == 6, "placement から取れた順位が結果の rank になる")
+	flow._self_rank = -1
+	check(flow._confirmed_rank() == 0, "どちらも無ければ確定順位は 0")
+	check(not flow._build_result().has("rank"), "順位が取れなければ結果に rank のキーを入れない")
 	flow.free()
 
 # {
