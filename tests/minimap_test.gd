@@ -12,7 +12,7 @@ const Minimap := preload("res://scripts/ui/minimap.gd")
 #   "責務": { "test_island_outline_is_square_inside_view": "島の枠が正方形で、四隅がミニマップの描画範囲に収まることを検査する" },
 #   "処理": [
 #     "800m 四方（半辺 400m）の島を 200px の正方形に描く",
-#     "四隅の画素座標が（0,0）から（200,200）の範囲に入ることを検査する",
+#     "四隅の画素座標が（1,1）から（199,199）の範囲に入ることを検査する（線幅 2.0 の半分の 1px を内側に縮めた値）",
 #     "枠の点列が閉じていて、x と y の幅が等しい正方形になることを検査する"
 #   ],
 #   "引数": {},
@@ -33,9 +33,9 @@ func test_island_outline_is_square_inside_view() -> void:
 			inside = false
 	check(inside, "島の四隅がミニマップの描画範囲に入る")
 
-	# 島の四隅は描画範囲の四隅に一致する（半辺 400m を 200px に収める）
-	check(points[0].is_equal_approx(Vector2(0, 0)), "左上の隅は（0,0）")
-	check(points[2].is_equal_approx(Vector2(200, 200)), "右下の隅は（200,200）")
+	# 島の四隅は描画範囲の四隅から線幅の半分（1px）内側に寄る（半辺 400m を 200px に収めた後に縮める）
+	check(points[0].is_equal_approx(Vector2(1, 1)), "左上の隅は（1,1）")
+	check(points[2].is_equal_approx(Vector2(199, 199)), "右下の隅は（199,199）")
 
 	# 正方形であること（幅と高さが等しく、隣り合う隅が直交する）
 	var width := points[1].x - points[0].x
