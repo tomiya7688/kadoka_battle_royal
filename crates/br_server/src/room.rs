@@ -880,20 +880,27 @@ fn body_part(zone: HitZone) -> protocol::BodyPart {
   "処理": [
     "射手と被弾者を u8 にする",
     "HP 損失を四捨五入して u16 にする（負は 0、範囲超えは u16 の最大で止める）",
-    "部位は body_part で変える。方向は WorldEvent に無いので 0 を入れる（未取得）"
+    "部位は body_part で変える",
+    "方向は WorldEvent の dir（射手の yaw の 8bit）をそのまま入れる"
   ],
-  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失", "zone": "当たった部位" },
+  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失", "zone": "当たった部位", "dir": "射手の向き（yaw の 8bit）" },
   "戻り値": { "hit": "HitEvent" },
-  "補足": ["HitEvent に武器の欄は無いので、武器は送らない（World の WorldEvent::Hit.weapon は保持のみ）", "方向は未取得（報告事項）"]
+  "補足": ["HitEvent に武器の欄は無いので、武器は送らない（World の WorldEvent::Hit.weapon は保持のみ）"]
 }
 */
-fn hit_message(shooter: u32, target: u32, damage: f32, zone: HitZone) -> protocol::HitEvent {
+fn hit_message(
+    shooter: u32,
+    target: u32,
+    damage: f32,
+    zone: HitZone,
+    dir: u8,
+) -> protocol::HitEvent {
     protocol::HitEvent {
         attacker: id8(shooter),
         victim: id8(target),
         damage: damage.round().clamp(0.0, f32::from(u16::MAX)) as u16,
         part: body_part(zone),
-        dir: 0,
+        dir,
     }
 }
 
@@ -997,10 +1004,11 @@ fn convert_events(events: &[WorldEvent], alive_after: usize) -> Vec<ServerMessag
                 target,
                 damage,
                 zone,
+                dir,
                 ..
             } => {
                 out.push(ServerMessage::Hit(hit_message(
-                    shooter, target, damage, zone,
+                    shooter, target, damage, zone, dir,
                 )));
             }
             WorldEvent::Eliminated {
@@ -1619,7 +1627,7 @@ mod tests {
     {
       "責務": { "convert_events_keeps_hit_and_kill": "被弾・撃破・拾得の変換が値を落とさず、順位が脱落の直前の生存者数になることを確かめる" },
       "処理": [
-        "Hit の部位と、Kill の killer・武器・順位を確かめる",
+        "Hit の部位・dir と、Kill の killer・武器・順位を確かめる",
         "撃破者なしの脱落は killer が NO_KILLER、武器が WEAPON_NONE になる",
         "Picked は PickupEvent になり、拾得物の番号・拾った人・中身が入る"
       ]
@@ -1634,6 +1642,7 @@ mod tests {
                 damage: 12.4,
                 zone: HitZone::Head,
                 weapon: WeaponKind::Sniper,
+                dir: 64,
             },
             WorldEvent::Picked {
                 player: 0,
@@ -1665,7 +1674,7 @@ mod tests {
                 victim: 1,
                 damage: 12,
                 part: protocol::BodyPart::Head,
-                dir: 0,
+                dir: 64,
             })
         );
         assert_eq!(

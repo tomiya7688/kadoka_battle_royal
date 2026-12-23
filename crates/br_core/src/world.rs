@@ -19,6 +19,7 @@ use crate::match_state::{Elimination, MatchError, MatchPhase, MatchState};
 use crate::movement::{
     self, MoveInput, MoveMode, MoveState, MoveWorld, Vec3, PLAYER_HEIGHT, PLAYER_RADIUS,
 };
+use crate::protocol::quantize_yaw8;
 use crate::rng::DetRng;
 use crate::storm::{StormPlan, StormState, STORM_STAGES};
 use crate::units::{TICK_HZ, TICK_SECONDS};
@@ -400,6 +401,8 @@ pub enum WorldEvent {
         zone: HitZone,
         /// 撃った武器。
         weapon: WeaponKind,
+        /// 射手の向き（yaw の 8bit 量子化。0=+z、64=+x、128=-z、192=-x）。
+        dir: u8,
     },
     /// 脱落した。
     Eliminated {
@@ -1312,9 +1315,10 @@ impl World {
             p.fire_cooldown = secs_to_ticks(spec.fire_interval_s);
             [p.mv.pos.x, p.mv.pos.y + EYE_HEIGHT, p.mv.pos.z]
         };
+        let yaw_code = quantize_yaw8(finite(cmd.aim_yaw).to_degrees());
         for _ in 0..spec.pellets {
             let dir = weapons::perturb_direction(base, spread, &mut self.rng);
-            self.apply_pellet(i, w, origin, dir, spec.range_m);
+            self.apply_pellet(i, w, origin, dir, spec.range_m, yaw_code);
         }
     }
 
@@ -1327,7 +1331,7 @@ impl World {
         "当たった高さで頭か胴かを決め、hit_damage と apply_damage で HP と防具を減らす",
         "与えたダメージを射撃者の合計に足す"
       ],
-      "引数": { "shooter": "射撃者の添字", "w": "武器", "origin": "発射位置", "dir": "弾丸の向き（単位ベクトル）", "range": "射程（m）" },
+      "引数": { "shooter": "射撃者の添字", "w": "武器", "origin": "発射位置", "dir": "弾丸の向き（単位ベクトル）", "range": "射程（m）", "yaw_code": "射手の向き（yaw の 8bit）。被弾イベントの dir に入る" },
       "副作用": { "players": "敵の HP・防具と射撃者の与ダメージが変わる" }
     }
     */
@@ -1339,6 +1343,7 @@ impl World {
         origin: [f32; 3],
         dir: [f32; 3],
         range: f32,
+        yaw_code: u8,
     ) {
         let ray = Ray::new(origin, dir);
         let mut best: Option<(usize, f32)> = None;
@@ -1390,6 +1395,7 @@ impl World {
             damage: out.hp_loss,
             zone,
             weapon: w,
+            dir: yaw_code,
         });
     }
 
@@ -1939,6 +1945,7 @@ mod readout_tests {
                 [0.0, origin_y, 0.0],
                 [1.0, 0.0, 0.0],
                 100.0,
+                64,
             );
             let hit = w
                 .take_events()
@@ -1950,11 +1957,13 @@ mod readout_tests {
                         damage,
                         zone,
                         weapon,
-                    } => Some((shooter, target, damage, zone, weapon)),
+                        dir,
+                    } => Some((shooter, target, damage, zone, weapon, dir)),
                     _ => None,
                 })
                 .expect("Hit が出る");
             assert_eq!((hit.0, hit.1), (0, 1));
+            assert_eq!(hit.5, 64, "射手の向き（+x 向きの 64）が被弾イベントに入る");
             assert!(hit.2 > 0.0, "HP 損失が入る");
             assert_eq!(hit.3, zone);
             assert_eq!(hit.4, WeaponKind::Pistol);
@@ -1986,6 +1995,7 @@ mod readout_tests {
             [0.0, 401.5, 0.0],
             [1.0, 0.0, 0.0],
             100.0,
+            0,
         );
         w.eliminate_dead();
         let elim = w
@@ -2028,6 +2038,7 @@ mod readout_tests {
             [0.0, 401.5, 0.0],
             [1.0, 0.0, 0.0],
             100.0,
+            0,
         );
         let st = w.storm_now();
         w.players[1].mv.pos = Vec3 {

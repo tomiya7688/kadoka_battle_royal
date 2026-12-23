@@ -750,7 +750,7 @@ fn connection_config() -> ConnectionConfig {
 {
   "責務": { "event_dict": "サーバーのイベントを GameSource と同じ形の辞書にする（内部用）" },
   "処理": [
-    "被弾は hit（shooter・target・damage）、撃破は eliminated（victim・killer・placement・weapon）",
+    "被弾は hit（shooter・target・damage・dir）、撃破は eliminated（victim・killer・placement・weapon）",
     "拾得は picked（player・item_id・pickup_id）、ストームは storm、試合の状態は match にする",
     "match は自分の順位（結果表の自分の行の placement）が取れた時だけ placement を入れる",
     "撃破者 255（なし）は -1 にする。picked の item_id は中身が届いた時だけ入り、無ければ -1",
@@ -768,6 +768,8 @@ fn event_dict(msg: ServerMessage, self_id: Option<u8>) -> Option<VarDictionary> 
             d.set("shooter", i64::from(h.attacker));
             d.set("target", i64::from(h.victim));
             d.set("damage", i64::from(h.damage));
+            // 射手の向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
+            d.set("dir", i64::from(h.dir));
         }
         ServerMessage::Kill(k) => {
             d.set("type", "eliminated");

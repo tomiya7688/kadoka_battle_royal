@@ -491,7 +491,7 @@ pub struct Snapshot {
     "attacker・victim": "射手・被弾者の ID",
     "damage": "ダメージ（防具を含む最終値）",
     "part": "被弾部位",
-    "dir": "攻撃の方向（8bit の yaw と同じ量子化）"
+    "dir": "射手の向き（8bit の yaw と同じ量子化。0=+z、64=+x、128=-z、192=-x）。HitEvent の欄は既存（未実装だった値を入れるだけ）"
   }
 }
 */

@@ -25,7 +25,7 @@
 #     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）。結果の検知も offline のみ",
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
 #     "終了の判定は既存の API（get_self_state の alive・alive_count、tick）だけで行う。段階と勝者を返す Rust の API は作らない（BrWorld に無いため）",
-#     "被弾マーカー（hit で target が自分）は接続済み。dir が無い時と自分の yaw が取れない時は中央の赤い枠",
+#     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
 #     "未接続: 初期の拾得物一覧（show_loot）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
@@ -509,7 +509,7 @@ func _confirmed_rank() -> int:
 #     "_self_rank": "自分が脱落し placement があった時に順位を入れる（pump_events）"
 #   },
 #   "補足": [
-#     "現在の hit イベントは dir を持たないため、被弾マーカーは中央の赤い枠になる（dir を足す作業は別途）",
+#     "hit イベントは dir（射手の向き・8bit）を持つ。dir と自分の yaw が取れれば方向付きのマーカーになり、取れなければ中央の赤い枠になる",
 #     "HUD の apply_event に渡す自分の ID は SELF_ID（offline の BrWorld と同じ 0）"
 #   ]
 # }

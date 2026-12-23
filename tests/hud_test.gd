@@ -139,6 +139,8 @@ func test_hit_marker_state() -> void:
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, PI / 2.0), 0.0), "自分の向きを引く")
 	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"type": "hit"}, 0.0)), "dir が無ければ NAN")
 	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, NAN)), "自分の yaw が無ければ NAN")
+	# 符号: dir 192（-x）は -90 度。自分の向きが 0 なら -PI/2 になる（-PI〜PI に折り返す）
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, 0.0), -PI / 2.0), "dir 192 は -PI/2")
 
 # {
 #   "責務": { "test_kill_feed_text":"撃破の表示文字列が撃破者の有無と順位に応じて組み立てられることを検査する" },

@@ -349,12 +349,15 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
             shooter,
             target,
             damage,
+            dir,
             ..
         } => {
             dict.set("type", "hit");
             dict.set("shooter", i64::from(shooter));
             dict.set("target", i64::from(target));
             dict.set("damage", f64::from(damage));
+            // 射手の向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
+            dict.set("dir", i64::from(dir));
         }
         WorldEvent::Eliminated { victim, killer, .. } => {
             dict.set("type", "eliminated");
