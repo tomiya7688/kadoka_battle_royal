@@ -38,7 +38,7 @@ Issue #1 の本文（`gh api repos/tomiya7688/kadoka_battle_royal/issues/1`）�
 | --- | --- | --- | --- |
 | C1 | 最終成果物そのもの（tar.gz・zip 等）を署名または attestation の対象にする | 一部 | attestation の対象は tar.gz・zip・SHA256SUMS（[release.yml](../../../.github/workflows/release.yml) 276–282）。GPG 署名の対象は SHA256SUMS だけ（[build_release.sh](../../../tools/build_release.sh) 93–97、release.yml 271）。tar.gz と zip 自体には GPG 署名がありません。 |
 | C2 | SHA-256 checksum を生成する | 満たす | build_release.sh 88–89（展開先の全ファイル）、release.yml 247–249（配布物2件）。 |
-| C3 | checksum だけで終わらせず、署名または provenance で作成者と workflow を検証可能にする | 満たす | GPG 署名（release.yml 271–272）と artifact attestation（release.yml 276–282）。 |
+| C3 | checksum だけで終わらせず、署名または provenance で作成者と workflow を検証可能にする | 一部 | GPG 署名（release.yml 271–272）と artifact attestation（release.yml 276–282）。ただし GPG の検証は作者の公開鍵と照合しておらず、作者の真正性は利用者が指紋を別経路で確認しない限り検証できません（運用上の注意 2）。 |
 | C4 | GitHub Actions の成果物は OIDC による keyless な attestation / Sigstore を優先する | 一部 | attestation は OIDC を使う（release.yml 210 の `id-token: write`、277 の `actions/attest-build-provenance`）。一方、GPG 署名は秘密鍵をシークレットから取り込む方式で、keyless ではありません（release.yml 84–85、257–271）。 |
 | C5 | 秘密鍵・PFX・keystore をリポジトリに置かない | 満たす | 鍵はシークレットと環境変数から渡す（release.yml 58–62、139–143、216–220）。鍵と PFX は一時領域に作り、使用後に削除する（release.yml 84–86、119–125、153–160、194–199、273–274）。読んだ範囲でリポジトリにある鍵は見当たりません。注意点は「運用上の注意」を参照してください。 |
 | C6 | CI で署名と attestation を検証する | 一部 | Linux の SHA256・GPG 検証は CI にある（release.yml 101–109）。Windows の Authenticode 検証も CI にある（release.yml 169–182）。attestation の検証は CI にありません。`gh attestation verify` はリリース本文に手順として書かれているだけです（release.yml 297）。 |
@@ -49,7 +49,7 @@ Issue #1 の本文（`gh api repos/tomiya7688/kadoka_battle_royal/issues/1`）�
 
 | # | 要件 | 判定 | 根拠（ファイルと行） |
 | --- | --- | --- | --- |
-| W1 | 信頼された Code Signing 証明書で Authenticode 署名する | 未確認 | PFX は シークレットから一時ファイルに置かれます（release.yml 153–160）。`build_release.ps1` を呼びます（release.yml 167）。署名の処理と証明書の種類は、このブランチで読んでいない `tools/build_release.ps1` に書かれているため未確認です。 |
+| W1 | 信頼された Code Signing 証明書で Authenticode 署名する | 未確認 | PFX はシークレットから一時ファイルに置かれます（release.yml 153–160）。`build_release.ps1` を呼びます（release.yml 167）。署名の処理と証明書の種類は、このブランチで読んでいない `tools/build_release.ps1` に書かれているため未確認です。 |
 | W2 | RFC 3161 タイムスタンプを付ける | 一部 | タイムスタンプサーバーは変数 `BR_TIMESTAMP_URL` で渡します（release.yml 166、26 行の説明）。検証はタイムスタンプ証明書が存在するかだけを見ています（release.yml 180）。タイムスタンプの有効性や RFC 3161 の形式は検証していません。付与の処理は ps1 側で未確認です。 |
 | W3 | CI または release gate で署名を検証する | 一部 | zip を展開し、中の `br-server.exe` と `br_gdext.dll` の署名状態が `Valid` かを確認します（release.yml 169–182）。zip 自体の署名は無く、zip の中身は確認していません（zip は attestation のみ、release.yml 279–282）。 |
 | W4 | Windows で Publisher が Unknown にならない配布経路を作る | 未確認 | 証明書のチェーンが Windows に信頼されるかは、証明書の種類と配布経路に依存します。リポジトリの外の事項のため、この文書では確認できません。 |
@@ -69,7 +69,7 @@ macOS の配布を始めるときは、Developer ID 署名、notarization、Gate
 | --- | --- | --- | --- |
 | L1 | Sigstore / cosign の keyless 署名、または GitHub artifact attestation を付ける | 満たす | artifact attestation を付与します（release.yml 276–282）。keyless 署名は使っていません。 |
 | L2 | archive ファイル自体を署名または attestation の対象にする | 満たす | `dist/br-linux-x86_64.tar.gz` が attestation の対象です（release.yml 280）。GPG 署名は tar.gz 自体ではなく SHA256SUMS に対して行われます（C1 を参照）。 |
-| L3 | SHA256SUMS などの manifest の真正性を検証可能にする | 満たす | SHA256SUMS を GPG で署名し、直後に検証します（release.yml 271–272）。SHA256SUMS は attestation の対象でもあります（release.yml 282）。tar.gz の中の SHA256SUMS も署名されます（build_release.sh 93–97）。 |
+| L3 | SHA256SUMS などの manifest の真正性を検証可能にする | 一部 | SHA256SUMS を GPG で署名し、直後に検証します（release.yml 271–272）。SHA256SUMS は attestation の対象でもあります（release.yml 282）。tar.gz の中の SHA256SUMS も署名されます（build_release.sh 93–97）。ただし GPG の検証は作者の公開鍵と照合しておらず、利用者が指紋を別経路で確認する必要があります（運用上の注意 2）。 |
 
 ### Android
 
@@ -109,8 +109,8 @@ macOS の配布を始めるときは、Developer ID 署名、notarization、Gate
 ## 判定の集計
 
 - 要件の項目（共通・Windows・macOS・Linux・Android・Package・既存成果物）: 合計 25 項目（C1–C8、W1–W5、M1、L1–L3、A1、P1–P3、E1–E4）。
-- 満たす: C2、C3、C5、C8、L1、L2、L3、E1、E4（9項目）。
-- 一部: C1、C4、C6、C7、W2、W3、P3（7項目）。
+- 満たす: C2、C5、C8、L1、L2、E1、E4（7項目）。
+- 一部: C1、C3、C4、C6、C7、L3、W2、W3、P3（9項目）。
 - 未対応: 0項目。
 - 未確認: W1、W4、W5（3項目）。
 - 対象外: M1、A1、P1、P2、E2、E3（6項目）。
