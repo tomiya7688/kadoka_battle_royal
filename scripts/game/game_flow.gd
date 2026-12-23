@@ -552,26 +552,30 @@ func _show_hit_marker(ev: Dictionary) -> void:
 		_hud.show_hit_from(rel)
 
 # {
-#   "責務": { "hit_relative_angle": "被弾の絶対 yaw（8bit）から自分の向きを引き、相対角度を求める（純粋な計算）" },
+#   "責務": { "hit_relative_angle": "射手の方向（dir の照準の向きに +180 度）から自分の向きを引き、射手の相対角度を求める（純粋な計算）" },
 #   "処理": [
 #     "ev に dir が無ければ NAN を返す",
-#     "dir（8bit）を度に戻し（360 / 256 倍）、ラジアンにする",
+#     "dir（8bit・射手の照準の向き）を度に戻し（360 / 256 倍）、+180 度して射手の方向にする",
 #     "自分の yaw が NAN なら NAN を返す",
-#     "差を -PI〜PI に折り返す"
+#     "射手の方向から自分の yaw を引き、-PI〜PI に折り返す"
 #   ],
 #   "引数": {
-#     "ev": "hit イベントの辞書（dir は任意の 8bit 整数）",
+#     "ev": "hit イベントの辞書（dir は射手の照準の向き・任意の 8bit 整数）",
 #     "self_yaw_rad": "自分の向き（ラジアン）。取れなければ NAN"
 #   },
-#   "戻り値": { "angle": "自分の向きを 0 とした被弾方向（ラジアン・時計回り）。求まらなければ NAN" },
+#   "戻り値": { "angle": "自分の向きを 0 とした射手の方向（ラジアン・時計回り）。求まらなければ NAN" },
 #   "副作用": {},
-#   "補足": ["向きの符号は HUD の角度（時計回りが正）と同じく、dir から自分の yaw を引く向きで扱う"]
+#   "補足": [
+#     "dir は射手の照準の向きなので、射手は被弾者から見て dir+180 度の方向にいる。マーカーは撃ってきた射手の方向を指す",
+#     "符号は HUD の角度（時計回りが正）と同じく、射手の方向から自分の yaw を引く向きで扱う"
+#   ]
 # }
 static func hit_relative_angle(ev: Dictionary, self_yaw_rad: float) -> float:
 	if not ev.has("dir") or is_nan(self_yaw_rad):
 		return NAN
-	var dir_deg := float(int(ev["dir"])) * 360.0 / 256.0
-	return wrapf(deg_to_rad(dir_deg) - self_yaw_rad, -PI, PI)
+	var aim_deg := float(int(ev["dir"])) * 360.0 / 256.0
+	var shooter_deg := aim_deg + 180.0
+	return wrapf(deg_to_rad(shooter_deg) - self_yaw_rad, -PI, PI)
 
 # {
 #   "責務": { "_self_yaw_rad": "source の get_self_state から自分の向きをラジアンで読む" },
