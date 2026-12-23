@@ -105,7 +105,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/godot/Godot_v4.4.1-stable_linux.x86_64"
           echo "GODOT_BIN=$RUNNER_TEMP/godot/Godot_v4.4.1-stable_linux.x86_64" >> "$GITHUB_ENV"
       - name: Import Godot project (register GDExtension classes)
-        run: "$GODOT_BIN" --headless --path . --import
+        run: '"$GODOT_BIN" --headless --path . --import'
       - name: Run Godot headless tests
         run: bash tools/run_tests.sh
       # 2 プロセス統合試験は release の br_server を使う。
