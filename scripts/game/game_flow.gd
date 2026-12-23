@@ -444,16 +444,16 @@ func _refresh_hud() -> void:
 #   "処理": [
 #     "_source が無い、または take_events を持たないなら何もしない",
 #     "取り出した各イベントを dispatch_event に渡す",
-#     "自分が脱落したイベントに placement（Rust が確定した順位）があれば、それを _self_rank に入れる"
+#     "自分が脱落したイベント、または結果の match イベントに placement（Rust が確定した順位）があれば、それを _self_rank に入れる"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
 #   "副作用": {
 #     "HUD・LootView": "イベントに応じて表示を変える",
 #     "source": "take_events により取り出したイベントは source から消える",
-#     "_self_rank": "自分が脱落し placement があった時に順位を入れる（未脱落の間は -1 のまま）"
+#     "_self_rank": "自分が脱落、または結果になり placement があった時に順位を入れる（未確定の間は -1 のまま）"
 #   },
-#   "補足": ["take_events は取り出すと消えるため、試合の中でこの関数だけが呼ぶ", "順位は GDScript で推定しない（placement は BrNetClient の脱落イベントに入る）"]
+#   "補足": ["take_events は取り出すと消えるため、試合の中でこの関数だけが呼ぶ", "順位は GDScript で推定しない（placement は BrNetClient の脱落イベントと結果の match イベントに入る。勝者は match の自分の行の placement で受け取る）"]
 # }
 func pump_events() -> void:
 	if _source == null or not _source.has_method("take_events"):
@@ -462,7 +462,10 @@ func pump_events() -> void:
 	for ev in events:
 		var item: Dictionary = ev
 		dispatch_event(item)
-		if _self_rank < 0 and String(item.get("type", "")) == "eliminated" and int(item.get("victim", -1)) == SELF_ID:
+		var kind := String(item.get("type", ""))
+		var is_self_out := kind == "eliminated" and int(item.get("victim", -1)) == SELF_ID
+		var is_result := kind == "match"
+		if _self_rank < 0 and (is_self_out or is_result):
 			var placement := int(item.get("placement", -1))
 			if placement > 0:
 				_self_rank = placement

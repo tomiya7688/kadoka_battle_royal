@@ -15,8 +15,8 @@ use renet_netcode::{ClientAuthentication, ConnectToken, NetcodeClientTransport};
 
 use br_core::movement::{self, MoveInput, MoveState, MoveWorld, Vec3 as MoveVec};
 use br_core::protocol::{
-    self, Buttons, Channel, ClientMessage, InputFrame, JoinAck, MatchPhase, PlayerState, ServerMessage, Snapshot,
-    MAX_INPUT_FRAMES,
+    self, Buttons, Channel, ClientMessage, InputFrame, JoinAck, MatchPhase, PlacementRow, PlayerState, ServerMessage,
+    Snapshot, MAX_INPUT_FRAMES,
 };
 
 /// 1 tick の秒数（60Hz）。予測と再実行で同じ値を使う。
@@ -752,14 +752,15 @@ fn connection_config() -> ConnectionConfig {
   "処理": [
     "被弾は hit（shooter・target・damage）、撃破は eliminated（victim・killer・placement・weapon）",
     "拾得は picked（player・item_id・pickup_id）、ストームは storm、試合の状態は match にする",
+    "match は自分の順位（結果表の自分の行の placement）が取れた時だけ placement を入れる",
     "撃破者 255（なし）は -1 にする。picked の item_id は中身が届いた時だけ入り、無ければ -1",
     "スナップショットと参加応答は辞書にしない"
   ],
-  "引数": { "msg": "サーバーからのメッセージ" },
+  "引数": { "msg": "サーバーからのメッセージ", "self_id": "自分の ID（参加前は None）" },
   "戻り値": { "dict": "イベントの辞書。対象外なら None" }
 }
 */
-fn event_dict(msg: ServerMessage) -> Option<VarDictionary> {
+fn event_dict(msg: ServerMessage, self_id: Option<u8>) -> Option<VarDictionary> {
     let mut d = VarDictionary::new();
     match msg {
         ServerMessage::Hit(h) => {
@@ -796,10 +797,27 @@ fn event_dict(msg: ServerMessage) -> Option<VarDictionary> {
             d.set("type", "match");
             d.set("phase", phase_index(m.phase));
             d.set("winner", m.winner.map_or(-1, i64::from));
+            if let Some(rank) = self_placement(&m.results, self_id) {
+                d.set("placement", i64::from(rank));
+            }
         }
         ServerMessage::JoinAck(_) | ServerMessage::Snapshot(_) => return None,
     }
     Some(d)
+}
+
+/*
+{
+  "責務": { "self_placement": "結果表から自分の行を探し、自分の順位を取る（内部用）" },
+  "処理": ["自分の ID が無ければ None", "結果表に自分の行が無ければ None", "あれば、その行の placement を返す"],
+  "引数": { "results": "結果表の行の列", "self_id": "自分の ID（参加前は None）" },
+  "戻り値": { "placement": "自分の順位（1 が優勝）。取れなければ None" },
+  "補足": ["順位は結果表の値をそのまま読む。無い時に 1 位などで補わない"]
+}
+*/
+fn self_placement(results: &[PlacementRow], self_id: Option<u8>) -> Option<u8> {
+    let id = self_id?;
+    results.iter().find(|r| r.player_id == id).map(|r| r.placement)
 }
 
 /*
@@ -1211,9 +1229,10 @@ impl BrNetClient {
     /// 前回以降のイベントを取り出す。
     #[func]
     fn take_events(&mut self) -> Array<VarDictionary> {
+        let self_id = self.join.map(|j| j.player_id);
         let mut out = Array::new();
         for msg in self.events.drain(..) {
-            if let Some(d) = event_dict(msg) {
+            if let Some(d) = event_dict(msg, self_id) {
                 out.push(&d);
             }
         }
@@ -1519,6 +1538,28 @@ mod tests {
         assert!(validate_join_name(&max).is_ok());
         let over = "あ".repeat(protocol::MAX_NAME_CHARS + 1);
         assert!(validate_join_name(&over).is_err());
+    }
+
+    /*
+    {
+      "責務": { "勝った時と負けた時の自分の順位は結果表から取る": "勝者は 1 位、脱落者は脱落の順位が渡ることを確かめる" },
+      "処理": [
+        "勝った時は自分の行の placement（1）が取れる",
+        "負けた時は自分の行の placement（3）が取れる",
+        "自分の行が無い時と自分の ID が無い時は None（1 位で補わない）"
+      ]
+    }
+    */
+    #[test]
+    fn 勝った時と負けた時の自分の順位は結果表から取る() {
+        let rows = [
+            PlacementRow { player_id: 4, placement: 1, kills: 2 },
+            PlacementRow { player_id: 7, placement: 3, kills: 0 },
+        ];
+        assert_eq!(self_placement(&rows, Some(4)), Some(1), "勝った時は 1 位");
+        assert_eq!(self_placement(&rows, Some(7)), Some(3), "負けた時は脱落の順位");
+        assert_eq!(self_placement(&rows, Some(9)), None, "結果表に無ければ None");
+        assert_eq!(self_placement(&rows, None), None, "参加前は None");
     }
 
     #[test]

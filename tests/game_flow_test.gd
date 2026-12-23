@@ -148,6 +148,38 @@ func test_confirmed_rank_follows_rust() -> void:
 	flow.free()
 
 # {
+#   "責務": { "test_placement_from_match_result": "勝った時も負けた時も、結果の match イベントの自分の順位が結果の rank に入ることを検査する" },
+#   "処理": [
+#     "placement が 1 の match イベントを take_events で返す最小の source で pump_events を呼び、確定順位が 1 になることを検査する",
+#     "placement が無い match イベントだけなら、確定順位は 0 で rank が入らないことを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "順位が期待と違う時に記録される" }
+# }
+func test_placement_from_match_result() -> void:
+	# 勝った時の結果イベント（placement 1）を返す最小の source を GDScript で作る
+	var win_script := GDScript.new()
+	win_script.source_code = "extends RefCounted\nfunc get_self_state() -> Dictionary:\n\treturn {\"alive\": true, \"alive_count\": 1}\nfunc tick() -> int:\n\treturn 0\nfunc take_events() -> Array:\n\treturn [{\"type\": \"match\", \"phase\": 2, \"winner\": 0, \"placement\": 1}]\n"
+	win_script.reload()
+	var flow = FLOW_SCRIPT.new()
+	flow._source = win_script.new()
+	flow.pump_events()
+	check(flow._confirmed_rank() == 1, "勝った時は結果の match の自分の順位 1 が確定順位になる")
+	flow.free()
+
+	# 順位が無い結果イベントだけなら、確定順位は 0 で rank を入れない
+	var none_script := GDScript.new()
+	none_script.source_code = "extends RefCounted\nfunc get_self_state() -> Dictionary:\n\treturn {\"alive\": true, \"alive_count\": 1}\nfunc tick() -> int:\n\treturn 0\nfunc take_events() -> Array:\n\treturn [{\"type\": \"match\", \"phase\": 2, \"winner\": -1}]\n"
+	none_script.reload()
+	flow = FLOW_SCRIPT.new()
+	flow._source = none_script.new()
+	flow.pump_events()
+	check(flow._confirmed_rank() == 0, "順位の無い結果イベントでは確定順位は 0")
+	check(not flow._build_result().has("rank"), "順位が無ければ結果に rank のキーを入れない")
+	flow.free()
+
+# {
 #   "責務": { "test_result_labels_follow_spec": "結果画面の勝利・順位の表示文字が設計どおりになることを検査する" },
 #   "処理": [
 #     "self_won が true なら勝利、false なら敗北になることを検査する",
