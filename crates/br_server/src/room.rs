@@ -10,8 +10,8 @@ use br_core::damage::HitZone;
 use br_core::loot::ItemKind;
 use br_core::match_state::MatchPhase;
 use br_core::protocol::{
-    self, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle, ServerMessage, Snapshot,
-    StormState, MAX_INPUT_FRAMES, MAX_NAME_CHARS, MAX_PLAYERS, POS_STEP_M,
+    self, quantize_yaw8, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle,
+    ServerMessage, Snapshot, StormState, MAX_INPUT_FRAMES, MAX_NAME_CHARS, MAX_PLAYERS, POS_STEP_M,
 };
 use br_core::rng::DetRng;
 use br_core::units::{TICK_HZ, TICK_SECONDS};
@@ -880,20 +880,28 @@ fn body_part(zone: HitZone) -> protocol::BodyPart {
   "処理": [
     "射手と被弾者を u8 にする",
     "HP 損失を四捨五入して u16 にする（負は 0、範囲超えは u16 の最大で止める）",
-    "部位は body_part で変える。方向は WorldEvent に無いので 0 を入れる（未取得）"
+    "部位は body_part で変える",
+    "方向は World の向き（ラジアン）を度に直し、quantize_yaw8 で 8bit にする（360 度を 256 分割。yaw と同じ量子化）"
   ],
-  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失", "zone": "当たった部位" },
+  "引数": { "shooter": "射手の ID", "target": "被弾者の ID", "damage": "与えた HP 損失", "zone": "当たった部位", "dir": "射手から被弾者へ向かう水平の向き（ラジアン、+z が 0、x 方向が正）" },
   "戻り値": { "hit": "HitEvent" },
-  "補足": ["HitEvent に武器の欄は無いので、武器は送らない（World の WorldEvent::Hit.weapon は保持のみ）", "方向は未取得（報告事項）"]
+  "補足": ["HitEvent に武器の欄は無いので、武器は送らない（World の WorldEvent::Hit.weapon は保持のみ）", "方向は絶対の向き（世界座標）。0 が +z（正面）、64 が +x（右）、128 が -z（後ろ）、192 が -x（左）"]
 }
 */
-fn hit_message(shooter: u32, target: u32, damage: f32, zone: HitZone) -> protocol::HitEvent {
+/// World の被弾を protocol の HitEvent にする。
+fn hit_message(
+    shooter: u32,
+    target: u32,
+    damage: f32,
+    zone: HitZone,
+    dir: f32,
+) -> protocol::HitEvent {
     protocol::HitEvent {
         attacker: id8(shooter),
         victim: id8(target),
         damage: damage.round().clamp(0.0, f32::from(u16::MAX)) as u16,
         part: body_part(zone),
-        dir: 0,
+        dir: quantize_yaw8(dir * 180.0 / core::f32::consts::PI),
     }
 }
 
@@ -997,10 +1005,11 @@ fn convert_events(events: &[WorldEvent], alive_after: usize) -> Vec<ServerMessag
                 target,
                 damage,
                 zone,
+                dir,
                 ..
             } => {
                 out.push(ServerMessage::Hit(hit_message(
-                    shooter, target, damage, zone,
+                    shooter, target, damage, zone, dir,
                 )));
             }
             WorldEvent::Eliminated {
@@ -1617,6 +1626,27 @@ mod tests {
 
     /*
     {
+      "責務": { "hit_message_dir_is_yaw8": "被弾の向き（ラジアン）が 8bit の yaw になり、正面・右・後ろ・左が 0・64・128・192 になることを確かめる" },
+      "処理": ["正面 +z・右 +x・後ろ -z・左 -x の 4 方向を hit_message に通し、HitEvent.dir を見る"]
+    }
+    */
+    #[test]
+    fn hit_message_dir_is_yaw8() {
+        use core::f32::consts::{FRAC_PI_2, PI};
+        let cases = [
+            (0.0_f32, 0_u8),
+            (FRAC_PI_2, 64),
+            (PI, 128),
+            (-FRAC_PI_2, 192),
+        ];
+        for (rad, expected) in cases {
+            let msg = hit_message(0, 1, 10.0, HitZone::Body, rad);
+            assert_eq!(msg.dir, expected, "向き {rad} rad の 8bit");
+        }
+    }
+
+    /*
+    {
       "責務": { "convert_events_keeps_hit_and_kill": "被弾・撃破・拾得の変換が値を落とさず、順位が脱落の直前の生存者数になることを確かめる" },
       "処理": [
         "Hit の部位と、Kill の killer・武器・順位を確かめる",
@@ -1634,6 +1664,7 @@ mod tests {
                 damage: 12.4,
                 zone: HitZone::Head,
                 weapon: WeaponKind::Sniper,
+                dir: 0.0,
             },
             WorldEvent::Picked {
                 player: 0,
