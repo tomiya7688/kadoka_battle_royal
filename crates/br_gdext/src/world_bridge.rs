@@ -18,6 +18,30 @@ const PLAYER_COUNT: u32 = 20;
 
 /*
 {
+  "責務": { "flip_yaw_rad": "画面の向き（Godot の rotation.y）と br_core の向きを相互に変換する" },
+  "処理": ["180 度回して -PI 以上 PI 未満に折り返す。2回かけると元に戻るので両方向に使う"],
+  "引数": { "yaw": "どちらかの系の向き（ラジアン）" },
+  "戻り値": { "yaw": "もう一方の系の向き（ラジアン）" },
+  "補足": ["画面の前方は (x,z)=(-sin, -cos)、br_core の移動・射撃の前方は (sin, cos) で、同じ値を渡すと逆向きになるため"]
+}
+*/
+pub fn flip_yaw_rad(yaw: f32) -> f32 {
+    yaw.rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+/*
+{
+  "責務": { "flip_yaw_deg": "flip_yaw_rad の度の版（オンラインの入力と状態に使う）" },
+  "引数": { "yaw": "どちらかの系の向き（度）" },
+  "戻り値": { "yaw": "もう一方の系の向き（度、-180 以上 180 未満）" }
+}
+*/
+pub fn flip_yaw_deg(yaw: f32) -> f32 {
+    yaw.rem_euclid(360.0) - 180.0
+}
+
+/*
+{
   "責務": { "RawInput": "GDScript の入力辞書の値を Godot に依らない形で持つ" },
   "フィールド": {
     "move": "移動方向（x, y）。y は前後の軸として world の z に渡す",
@@ -54,8 +78,8 @@ pub struct RawInput {
 {
   "責務": { "raw_to_player_input": "入力の生の値を br_core の PlayerInput に変換する" },
   "処理": [
-    "移動方向をそのまま move_dir に入れる",
-    "向きと上下を度からラジアンに直す",
+    "画面基準の移動（x=右、y=前）を、画面の向き yaw でワールドの x・z に回して move_dir に入れる（前=(-sin, -cos)、右=(cos, -sin)）",
+    "向きは flip_yaw_rad で br_core の向きに直し、上下は度からラジアンに直す",
     "dash を sprint、heal を use_heal に対応させる",
     "PlayerInput に無い入力（ads・reload・weapon_slot・wheel）は無視する",
     "拾得（interact）は World の拾得物を見る段階が必要なため、ここでは pickup を None のままにする"
@@ -66,14 +90,17 @@ pub struct RawInput {
 }
 */
 pub fn raw_to_player_input(id: u32, raw: RawInput) -> PlayerInput {
+    let screen_yaw = raw.yaw_deg.to_radians();
+    let (sin_y, cos_y) = screen_yaw.sin_cos();
+    let [side, fwd] = raw.move_dir;
     PlayerInput {
         id,
-        move_dir: raw.move_dir,
+        move_dir: [side * cos_y - fwd * sin_y, -side * sin_y - fwd * cos_y],
         sprint: raw.dash,
         jump: raw.jump,
         crouch: raw.crouch,
         open_chute: false,
-        aim_yaw: raw.yaw_deg.to_radians(),
+        aim_yaw: flip_yaw_rad(screen_yaw),
         aim_pitch: raw.pitch_deg.to_radians(),
         fire: raw.fire,
         use_heal: raw.heal,
@@ -302,6 +329,7 @@ impl BrWorld {
 }
 */
 fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> VarDictionary {
+    let me_yaw = me.as_ref().map_or(0.0, |v| flip_yaw_rad(v.yaw));
     let m = me.unwrap_or_default();
     let s = storm.unwrap_or_default();
     let mut dict = VarDictionary::new();
@@ -322,7 +350,8 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
     dict.set("pos_x", f64::from(m.pos[0]));
     dict.set("pos_y", f64::from(m.pos[1]));
     dict.set("pos_z", f64::from(m.pos[2]));
-    dict.set("yaw", f64::from(m.yaw));
+    // yaw は画面の向き（player_input.gd と同じ系）に戻す。自分が無い時は 0
+    dict.set("yaw", f64::from(me_yaw));
     dict.set("pitch", f64::from(m.pitch));
     dict.set("storm_center_x", f64::from(s.center[0]));
     dict.set("storm_center_z", f64::from(s.center[1]));
@@ -447,8 +476,9 @@ mod tests {
         };
         let cmd = raw_to_player_input(7, raw);
         assert_eq!(cmd.id, 7);
-        assert_eq!(cmd.move_dir, [0.5, -1.0]);
-        assert!((cmd.aim_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // 画面の yaw 90 度は前方が -x、右が -z。右 0.5・後ろ 1.0 は (+1, -0.5)
+        assert!((cmd.move_dir[0] - 1.0).abs() < 1e-6 && (cmd.move_dir[1] + 0.5).abs() < 1e-6);
+        assert!((cmd.aim_yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((cmd.aim_pitch + std::f32::consts::FRAC_PI_4).abs() < 1e-6);
         assert!(cmd.sprint && cmd.jump && cmd.fire && cmd.use_heal);
         assert!(!cmd.crouch && !cmd.open_chute);
@@ -466,7 +496,8 @@ mod tests {
     fn default_raw_input_is_idle() {
         let cmd = raw_to_player_input(0, RawInput::default());
         assert_eq!(cmd.move_dir, [0.0, 0.0]);
-        assert_eq!(cmd.aim_yaw, 0.0);
+        // 画面の yaw 0（前方 -z）は br_core の yaw -PI
+        assert!((cmd.aim_yaw + std::f32::consts::PI).abs() < 1e-6);
         assert!(!cmd.sprint && !cmd.jump && !cmd.crouch && !cmd.fire && !cmd.use_heal);
     }
 }

@@ -281,3 +281,62 @@ func test_initial_loot_is_shown() -> void:
 	var count: int = world.call("loot_spots").size()
 	check(count > 0 and flow._loot_view._boxes.size() == count, "初期の拾得物が全て箱になる")
 	flow.free()
+
+# {
+#   "責務": { "FakeNetSource": "send_input の呼び出しを記録する online の代わりの source" },
+#   "フィールド": { "sent": "呼び出しの引数の配列" }
+# }
+class FakeNetSource extends RefCounted:
+	var sent: Array = []
+
+	# {
+	#   "責務": { "get_self_state": "参加人数を読めるだけの空の状態を返す" },
+	#   "引数": {},
+	#   "戻り値": { "state": "空の辞書" }
+	# }
+	func get_self_state() -> Dictionary:
+		return {}
+
+	# {
+	#   "責務": { "send_input": "呼び出しの引数を記録する" },
+	#   "引数": { "fwd・side": "移動", "yaw・pitch": "視点（度）", "buttons": "ボタンのビット" },
+	#   "戻り値": [],
+	#   "副作用": { "sent": "引数を追加する" }
+	# }
+	func send_input(fwd: float, side: float, yaw: float, pitch: float, buttons: int) -> void:
+		sent.append([fwd, side, yaw, pitch, buttons])
+
+# {
+#   "責務": { "FakeInput": "決まった入力辞書を返す PlayerInput の代わり" }
+# }
+class FakeInput extends Node:
+	# {
+	#   "責務": { "read_input": "前進・右・ダッシュ・射撃の入力を返す" },
+	#   "引数": { "_delta": "未使用" },
+	#   "戻り値": { "input": "入力辞書" }
+	# }
+	func read_input(_delta: float) -> Dictionary:
+		return {"move": Vector2(0.5, 1.0), "yaw": 30.0, "pitch": -5.0, "dash": true, "fire": true}
+
+# {
+#   "責務": { "test_online_sends_input_per_tick": "online では 60Hz の tick ごとに入力が送られ、結果段階では送られないことを検査する" },
+#   "処理": ["偽の source と入力を登録して 2.5 tick 分進め、2 回の引数を比べる", "結果段階へ移して進め、増えないことを確かめる"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_online_sends_input_per_tick() -> void:
+	var source := FakeNetSource.new()
+	var input := FakeInput.new()
+	var flow = FLOW_SCRIPT.new()
+	flow.set_source(source, "online")
+	flow._input_source = input
+	flow.start_match()
+	flow.advance_ticks(2.5 / 60.0)
+	check(source.sent.size() == 2, "2.5 tick 分で send_input が 2 回呼ばれる")
+	check(not source.sent.is_empty() and source.sent[0] == [1.0, 0.5, 30.0, -5.0, 9], "前後・左右・視点・ボタンのビットが渡る")
+	flow.show_result({})
+	flow.advance_ticks(1.0)
+	check(source.sent.size() == 2, "結果段階では送らない")
+	flow.free()
+	input.free()

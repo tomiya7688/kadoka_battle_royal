@@ -149,3 +149,35 @@ func test_offline_match_same_seed_is_repeatable() -> void:
 	check(first["ranking"] == second["ranking"], "同じシードで順位が一致しない")
 	check(first["ticks"] == second["ticks"], "同じシードで終了 tick が一致しない")
 	check(first["trace"] == second["trace"], "同じシードで状態の要約（hash）が一致しない")
+
+# {
+#   "責務": { "test_keys_move_along_screen_axes": "前進キーと右キーの入力で、自分が画面の前方・右へ進み、yaw が画面の向きのまま返ることを検査する" },
+#   "処理": [
+#     "PlayerInput の move_vector と make_input で入力辞書を作る",
+#     "向きごとに試合を作り、30 tick 進めて水平の移動の向きを調べる",
+#     "rotation.y=yaw の Basis から求めた画面の前方（-Z）・右（+X）と比べる"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "向きが違う時に記録される" }
+# }
+func test_keys_move_along_screen_axes() -> void:
+	if not _world_ready():
+		return
+	var player_input = load("res://scripts/game/player_input.gd")
+	for yaw in [0.0, 90.0, -135.0]:
+		var view := Basis(Vector3.UP, deg_to_rad(yaw))
+		for is_forward in [true, false]:
+			var world = ClassDB.instantiate(WORLD_CLASS)
+			world.call("start_offline", TEST_SEED)
+			var move: Vector2 = player_input.move_vector(is_forward, false, false, not is_forward)
+			var input: Dictionary = player_input.make_input(move, yaw, 0.0, {}, {}, 0, 0)
+			var before: Dictionary = world.call("get_self_state")
+			for i in 30:
+				world.call("step", input)
+			var after: Dictionary = world.call("get_self_state")
+			var moved := Vector3(after["pos_x"] - before["pos_x"], 0.0, after["pos_z"] - before["pos_z"])
+			var want: Vector3 = view * (Vector3.FORWARD if is_forward else Vector3.RIGHT)
+			check(moved.length() > 0.5 and moved.normalized().dot(want) > 0.99, "画面の%sへ進む（yaw %s・移動 %s）" % ["前" if is_forward else "右", yaw, moved])
+			check(absf(angle_difference(float(after["yaw"]), deg_to_rad(yaw))) < 0.001, "yaw は画面の向きのまま（%s）" % yaw)
+

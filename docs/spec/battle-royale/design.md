@@ -185,7 +185,7 @@ bin/                                 ビルド成果物の置き場（git 管理
 ### 5.2 同じコードを両方で使う仕組み
 
 - オフライン: GDScript が毎 tick の入力を `BrWorld.step(input)` に渡す。`BrWorld` は `br_core::world` を直接進め、ボット判断も同じ関数で行う。ネットワークは通らない。
-- オンライン: GDScript が毎 tick の入力を `BrNetClient.send_input(input)` に渡す。`BrNetClient` は入力を `br-server` に送ると同時に、手元の `br_core::movement::step` で自分の位置を先読みし、サーバーのスナップショットで補正する。
+- オンライン: GDScript（`game_flow.gd`）が毎 tick の入力を `BrNetClient.send_input(move_fwd, move_side, yaw_deg, pitch_deg, buttons)` に渡す（試合画面からの参加要求は未接続のため、現状は送った入力をサーバーが読み捨てる）。`BrNetClient` は入力を `br-server` に送ると同時に、手元の `br_core::movement::step` で自分の位置を先読みし、サーバーのスナップショットで補正する。
 - 画面側（描画・HUD）は「自分の状態」「他者の状態」「イベント」を同じ形で受け取ります（`GameSource`。`BrWorld` と `BrNetClient` が同じメソッド名を持つ）。描画は出どころを知りません。
 - ボットは両方式で `br_core::bot::decide` を使います。オフラインは `BrWorld`、オンラインは `br-server` のルームが呼びます。
 
@@ -234,6 +234,7 @@ bin/                                 ビルド成果物の置き場（git 管理
 
 ### 6.4 入力の送り方
 
+- 向きの規約は2つあります。画面（Godot の `rotation.y` = yaw）の前方は (x,z)=(-sin yaw, -cos yaw)、右は (cos yaw, -sin yaw) です。`br_core` の移動・射撃の前方は (sin, cos)、右は (cos, -sin) です。GDScript は画面の規約だけを使い、`br_gdext` が境界で変換します（向きは＋180 度。online の入力フレームは左右の符号も反転します）。`get_self_state`・`get_others` の yaw は画面の規約で返します。イベントの `dir` は `br_core` の規約のままです。
 - クライアントは 60Hz で `Input` を送ります（1 tick 1件）。各メッセージに seq（u32）と直近3件を載せ、パケット欠落を補います。
 - サーバーは入力をプレイヤーごとのキューに入れ、seq 順に 1 tick 1 件を消費します。足りない tick は直前の入力を最大 `net.max_input_buffer`（既定 5）tick まで繰り返し、超えたら「入力なし」にします。
 - 時刻合わせ: `Snapshot` のサーバー tick から往復遅延を推定し、入力が「サーバーの現在 tick ＋ 2」に届くよう先送りします。

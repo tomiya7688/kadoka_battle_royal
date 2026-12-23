@@ -18,18 +18,18 @@
 #     "降下・探索・結果の段階を順に進める",
 #     "結果の後に再戦、または終了を選べるようにする",
 #     "HUD・LootView・PlayerInput を作って子ノードにする（build_views）",
-#     "毎フレーム advance_ticks で、offline かつ降下・探索中だけ 60Hz の tick を蓄積分だけ進める",
+#     "毎フレーム advance_ticks で、降下・探索中だけ 60Hz の蓄積分を処理する（offline は tick を進め、online は入力を送る）",
 #     "毎フレーム source の take_events を取り出し、eliminated は HUD へ、picked は LootView へ流す（pump_events・dispatch_event）",
 #     "毎フレーム offline の試合の get_self_state を HUD の apply_state に渡す（_refresh_hud）",
 #     "offline は自分の脱落か生存者1人以下、online は自分の脱落イベントか結果の match イベントで結果段階へ移し、ResultView の show_result に結果を渡す（_check_match_end）",
 #     "start_match で source の loot_spots を LootView の show_loot に渡す（_show_initial_loot）"
 #   ],
 #   "補足": [
-#     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）",
+#     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めず、60Hz で入力を送る（advance_ticks）",
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
 #     "終了の判定は既存の値だけで行う。offline は get_self_state の alive・alive_count と tick、online は take_events の eliminated・match",
 #     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
-#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の参加要求と入力の送信（main.gd は接続まで）、再戦（ボタンは無効）",
+#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の参加要求（main.gd は接続まで。参加していないため送った入力はサーバーが読み捨てる）、再戦（ボタンは無効）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -52,6 +52,8 @@ const PLAYER_INPUT_SCRIPT := preload("res://scripts/game/player_input.gd")
 const RESULT_SCENE := preload("res://scenes/result.tscn")
 # 自分のプレイヤー ID（offline の BrWorld の SELF_ID＝world_bridge.rs の 0 と合わせる）
 const SELF_ID := 0
+# 入力フレームのボタンのビット（protocol.rs の Buttons と合わせる）。順に dash・jump・crouch・fire・ads
+const INPUT_BUTTON_KEYS := ["dash", "jump", "crouch", "fire", "ads"]
 # online の match イベントの phase のうち結果を表す値（net_client.rs の phase_index と合わせる）
 const MATCH_PHASE_RESULT := 2
 # 試合の tick の周波数（Hz）。gdext 側の 1 tick と合わせる
@@ -288,31 +290,35 @@ func build_views() -> void:
 	layer.add_child(_result_view)
 
 # {
-#   "責務": { "advance_ticks": "offline の試合を、フレーム時間の蓄積に応じた回数だけ 1 tick ずつ進める" },
+#   "責務": { "advance_ticks": "フレーム時間の蓄積に応じた回数だけ、offline は試合を 1 tick 進め、online は 1 tick 分の入力を送る" },
 #   "処理": [
-#     "試合を進められない（online・source 無し・step 無し・結果段階など）なら蓄積を捨てて戻る",
-#     "delta を蓄積に足し、TICK_DT 以上の間、1 tick ずつ step を呼ぶ（1 フレーム最大 MAX_TICKS_PER_FRAME 回）",
-#     "1 tick ごとに _read_input で入力辞書を作り、source の step に渡す",
+#     "進めることも送ることもできない（source 無し・結果段階など）なら蓄積を捨てて戻る",
+#     "delta を蓄積に足し、TICK_DT 以上の間、1 tick ずつ処理する（1 フレーム最大 MAX_TICKS_PER_FRAME 回）",
+#     "1 tick ごとに _read_input で入力辞書を作り、offline は source の step に、online は _send_online_input に渡す",
 #     "上限で打ち切ったら、残った蓄積は捨てる（追いつき続けて固まらないため）"
 #   ],
 #   "引数": { "delta": "前フレームからの経過秒" },
 #   "戻り値": [],
 #   "副作用": {
 #     "_tick_acc": "蓄積を増減する",
-#     "source": "step により試合が tick 分だけ進む",
+#     "source": "offline は step で試合が進み、online は send_input で入力が送られる",
 #     "_input_source": "read_input により視点と溜めた入力を消費する"
 #   },
 #   "補足": ["step の後のイベントは、同じフレームの pump_events で取り出す"]
 # }
 func advance_ticks(delta: float) -> void:
-	if not _can_step():
+	var sending := _can_send_input()
+	if not sending and not _can_step():
 		_tick_acc = 0.0
 		return
 	_tick_acc += delta
 	var steps := 0
 	while _tick_acc >= TICK_DT and steps < MAX_TICKS_PER_FRAME:
 		var input: Dictionary = _read_input(TICK_DT)
-		_source.call("step", input)
+		if sending:
+			_send_online_input(input)
+		else:
+			_source.call("step", input)
 		_tick_acc -= TICK_DT
 		steps += 1
 	# 上限で止まった時は蓄積を捨てる
@@ -333,6 +339,38 @@ func _can_step() -> bool:
 	if _mode != "offline" or _source == null or not _source.has_method("step"):
 		return false
 	return _phase == PHASE_DESCENT or _phase == PHASE_SEARCH
+
+# {
+#   "責務": { "_can_send_input": "今のフレームで online の入力を送ってよいかを判定する" },
+#   "処理": ["出どころが online で source が send_input を持ち、段階が降下中か探索中なら真"],
+#   "引数": {},
+#   "戻り値": { "ok": "送ってよければ真" },
+#   "副作用": {},
+#   "補足": ["接続前は BrNetClient の send_input が何もしない。未参加の入力はサーバーが読み捨てる"]
+# }
+func _can_send_input() -> bool:
+	if _mode != "online" or _source == null or not _source.has_method("send_input"):
+		return false
+	return _phase == PHASE_DESCENT or _phase == PHASE_SEARCH
+
+# {
+#   "責務": { "_send_online_input": "入力辞書 1 tick 分を BrNetClient の send_input に渡す" },
+#   "処理": [
+#     "押されているボタンをビット（DASH=1, JUMP=2, CROUCH=4, FIRE=8, ADS=16）にまとめる",
+#     "前後（move.y）・左右（move.x）・yaw・pitch とともに送る。座標系の変換は Rust 側が行う"
+#   ],
+#   "引数": { "input": "入力辞書（player_input.gd の make_input の形）" },
+#   "戻り値": [],
+#   "副作用": { "source": "入力が送られ、予測が進む" },
+#   "補足": ["reload・interact・heal・weapon_slot・wheel は入力フレームに無いため送らない"]
+# }
+func _send_online_input(input: Dictionary) -> void:
+	var buttons := 0
+	for i in INPUT_BUTTON_KEYS.size():
+		if bool(input.get(INPUT_BUTTON_KEYS[i], false)):
+			buttons |= 1 << i
+	var move: Vector2 = input.get("move", Vector2.ZERO)
+	_source.call("send_input", move.y, move.x, float(input.get("yaw", 0.0)), float(input.get("pitch", 0.0)), buttons)
 
 # {
 #   "責務": { "_read_input": "1 tick 分の入力辞書を作る（PlayerInput があれば視点と溜めた入力から、無ければ空の入力から）" },
@@ -625,11 +663,11 @@ func _show_hit_marker(ev: Dictionary) -> void:
 #   "戻り値": { "angle": "画面の前方を 0 とした射手の方向（ラジアン・時計回りが正）。求まらなければ NAN" },
 #   "副作用": {},
 #   "補足": [
-#     "根拠1: player_input.gd の yaw（度）は符号を変えずに Rust へ渡り（world_bridge.rs は to_radians だけ）、get_self_state で同じ値が戻る",
+#     "根拠1: get_self_state の yaw は画面の向き（player_input.gd と同じ系）で、br_core の向きとの変換は br_gdext が行う",
 #     "根拠2: 画面の前方は (x,z)=(-sin yaw, -cos yaw)、右は (cos yaw, -sin yaw)（Godot の rotation.y とカメラの -Z）",
 #     "根拠3: Rust の照準は (sin dir, cos dir) なので、射手の方向はその逆の (-sin dir, -cos dir)",
 #     "根拠2と3の内積から、前成分は cos(yaw - dir)、右成分は sin(yaw - dir) となり、角度は yaw - dir",
-#     "注意: Rust の前方 (sin, cos) はカメラの前方と逆向き（射撃・移動の別の不具合）。Rust へ渡す yaw を変える時は、この式も見直す"
+#     "補足: br_core へ渡す向きは画面の向き＋180 度（flip_yaw_rad）で、dir は br_core の向きのまま届くため、この式は画面の向きを使う"
 #   ]
 # }
 static func hit_relative_angle(ev: Dictionary, self_yaw_rad: float) -> float:

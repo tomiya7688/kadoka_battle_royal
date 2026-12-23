@@ -19,6 +19,8 @@ use br_core::protocol::{
     Snapshot, MAX_INPUT_FRAMES,
 };
 
+use crate::world_bridge::flip_yaw_deg;
+
 /// 1 tick の秒数（60Hz）。予測と再実行で同じ値を使う。
 pub const TICK_DT_SECS: f32 = 1.0 / 60.0;
 /// 補正を無視する誤差の上限（m）。これ以下は表示を動かさない。
@@ -127,6 +129,25 @@ pub fn quantize_frame(seq: u32, move_fwd: f32, move_side: f32, yaw_deg: f32, pit
         pitch: protocol::quantize_pitch8(pitch_deg),
         buttons: Buttons { bits },
     }
+}
+
+/*
+{
+  "責務": { "screen_frame": "画面基準の操作を、br_core の座標系の InputFrame に変換して量子化する" },
+  "処理": [
+    "向きは flip_yaw_deg で br_core の向きに直す",
+    "br_core の右 (cos, -sin) は画面の右と逆向きになるので、左右の符号を反転する",
+    "quantize_frame で量子化する"
+  ],
+  "引数": {
+    "seq": "入力の通し番号", "move_fwd": "前後（画面の前が +）", "move_side": "左右（画面の右が +）",
+    "yaw_deg": "画面の向き（度）", "pitch_deg": "上下（度）", "bits": "ボタンのビット"
+  },
+  "戻り値": { "frame": "送信と予測に使う入力" }
+}
+*/
+pub fn screen_frame(seq: u32, move_fwd: f32, move_side: f32, yaw_deg: f32, pitch_deg: f32, bits: u8) -> InputFrame {
+    quantize_frame(seq, move_fwd, -move_side, flip_yaw_deg(yaw_deg), pitch_deg, bits)
 }
 
 /*
@@ -1080,8 +1101,8 @@ impl BrNetClient {
         "同じ入力を予測に適用する"
       ],
       "引数": {
-        "move_fwd": "前後（−1〜1、前が +）", "move_side": "左右（−1〜1、右が +）",
-        "yaw_deg・pitch_deg": "視点（度）", "buttons": "ボタンのビット（DASH=1, JUMP=2, CROUCH=4, FIRE=8, ADS=16）"
+        "move_fwd": "前後（−1〜1、画面の前が +）", "move_side": "左右（−1〜1、画面の右が +）",
+        "yaw_deg・pitch_deg": "画面の視点（度。br_core の向きへの変換は screen_frame が行う）", "buttons": "ボタンのビット（DASH=1, JUMP=2, CROUCH=4, FIRE=8, ADS=16）"
       },
       "副作用": { "状態": "seq・履歴・予測が進む。送信のパケットが作られる" },
       "エラー": "直列化に失敗した時は godot_error を出して送らない"
@@ -1097,7 +1118,7 @@ impl BrNetClient {
             return;
         }
         let bits = (buttons & 0xFF) as u8;
-        let frame = quantize_frame(
+        let frame = screen_frame(
             self.next_seq,
             move_fwd as f32,
             move_side as f32,
@@ -1201,7 +1222,7 @@ impl BrNetClient {
     /*
     {
       "責務": { "get_others": "補間した他の参加者の状態を辞書の配列で返す" },
-      "戻り値": { "others": "キーは id・position（Vector3）・hp・yaw（度）" },
+      "戻り値": { "others": "キーは id・position（Vector3）・hp・yaw（度。画面の向き）" },
       "補足": ["描画時刻は now − 100ms。パケットが途切れた時は 250ms まで外挿する（sample_others に従う）"]
     }
     */
@@ -1215,7 +1236,8 @@ impl BrNetClient {
             dict.set("id", i64::from(o.id));
             dict.set("position", Vector3::new(o.pos[0], o.pos[1], o.pos[2]));
             dict.set("hp", i64::from(o.hp));
-            dict.set("yaw", f64::from(o.yaw_deg));
+            // 画面の向き（rotation.y に入れる系）に直して返す
+            dict.set("yaw", f64::from(flip_yaw_deg(o.yaw_deg)));
             out.push(&dict);
         }
         out
@@ -1335,6 +1357,28 @@ impl BrNetClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /*
+    {
+      "責務": { "screen_frame の向きの検査": "送る入力で予測が画面の前方・右へ進むことを確かめる" },
+      "処理": ["yaw を変えて前進と右移動を 1 tick 予測し、画面の前方 (-sin, -cos)・右 (cos, -sin) と一致するか比べる"]
+    }
+    */
+    /// 画面基準の前進・右移動が画面の向きへ進む。
+    #[test]
+    fn screen_frame_moves_along_screen_axes() {
+        for yaw in [0.0_f32, 90.0, -135.0] {
+            let (s, c) = yaw.to_radians().sin_cos();
+            for (fwd, side, want) in [(1.0, 0.0, [-s, -c]), (0.0, 1.0, [c, -s])] {
+                let mut p = Predictor::new([0.0; 3]);
+                p.apply_local(screen_frame(1, fwd, side, yaw, 0.0, 0), &FlatGround);
+                let pos = p.display_pos();
+                let len = (pos[0] * pos[0] + pos[2] * pos[2]).sqrt();
+                assert!(len > 0.0);
+                assert!((pos[0] / len - want[0]).abs() < 0.02 && (pos[2] / len - want[1]).abs() < 0.02, "yaw={yaw} pos={pos:?}");
+            }
+        }
+    }
 
     /*
     {
