@@ -135,7 +135,7 @@ func test_hit_marker_state() -> void:
 	hud._process(0.5)
 	check(hud._hits.is_empty(), "表示秒数を過ぎると両方とも消える")
 	hud.free()
-	# 視点基準の角度は 自分の yaw - dir。yaw 0 の画面の前方は -z、右は +x。
+	# 視点基準の角度は 自分の yaw - aim（aim = dir × 2π/256）。yaw 0 の画面の前方は -z、右は +x。
 	# dir 192（射手から自分へ -x）の射手は +x 側なので右。yaw PI/2（前方は -x）なら真後ろ
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, 0.0), PI / 2.0), "dir 192 は右（PI/2）")
 	var back: float = GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, PI / 2.0)
@@ -144,6 +144,8 @@ func test_hit_marker_state() -> void:
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 0}, 0.0), 0.0), "dir 0 は前方（0）")
 	# dir 64（+x）の射手は -x 側で左
 	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, 0.0), -PI / 2.0), "dir 64 は左（-PI/2）")
+	# 検算: yaw PI/2 で dir 64 は前方（0）
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, PI / 2.0), 0.0), "yaw PI/2 で dir 64 は前方（0）")
 	# Godot の回転から求めた画面の前・右と突き合わせる
 	for yaw in [-2.5, -0.7, 0.0, 1.1, 2.9]:
 		for dir in [0, 17, 64, 150, 192, 255]:

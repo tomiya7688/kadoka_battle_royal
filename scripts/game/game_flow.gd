@@ -663,20 +663,21 @@ func _show_hit_marker(ev: Dictionary) -> void:
 #   "責務": { "hit_relative_angle": "被弾者の視点から見た射手の方向の角度を求める（純粋な計算）" },
 #   "処理": [
 #     "ev に dir が無いか、自分の yaw が NAN なら NAN を返す",
-#     "dir（8bit・射手から被弾者へ向かう水平の向き）をラジアンに戻す（360 / 256 度刻み）",
-#     "自分の yaw から dir を引き、-PI〜PI に折り返す"
+#     "dir（8bit・射手から被弾者へ向かう水平の向き）をラジアンに戻し、被弾者から見た射手の向き off = -(sin aim, cos aim) を作る",
+#     "自分の視点の前方 f = (-sin yaw, -cos yaw) と右 r = (cos yaw, -sin yaw) を作る",
+#     "角度 = atan2(dot(off, r), dot(off, f))。時計回りが正・前方が 0・-PI〜PI"
 #   ],
 #   "引数": {
 #     "ev": "hit イベントの辞書（dir は射手から被弾者へ向かう水平の向き・任意の 8bit 整数）",
 #     "self_yaw_rad": "自分の向き（ラジアン）。PlayerInput が Node3D の rotation.y に入れる yaw。取れなければ NAN"
 #   },
-#   "戻り値": { "angle": "画面の前方を 0 とした射手の方向（ラジアン・時計回りが正）。求まらなければ NAN" },
+#   "戻り値": { "angle": "画面の前方を 0 とした射手の方向（ラジアン・時計回りが正・-PI〜PI）。求まらなければ NAN" },
 #   "副作用": {},
 #   "補足": [
+#     "導出: dot(off,f)=cos(aim-yaw)、dot(off,r)=sin(yaw-aim) なので、結果は yaw - aim と一致する",
+#     "検算: yaw 0 で dir 0 → 0、dir 64 → -PI/2、dir 192 → +PI/2。yaw PI/2 で dir 64 → 0",
 #     "根拠1: get_self_state の yaw は画面の向き（player_input.gd と同じ系）で、br_core の向きとの変換は br_gdext が行う",
-#     "根拠2: 画面の前方は (x,z)=(-sin yaw, -cos yaw)、右は (cos yaw, -sin yaw)（Godot の rotation.y とカメラの -Z）",
-#     "根拠3: Rust の dir の向きは (sin dir, cos dir) なので、射手の方向はその逆の (-sin dir, -cos dir)",
-#     "根拠2と3の内積から、前成分は cos(yaw - dir)、右成分は sin(yaw - dir) となり、角度は yaw - dir",
+#     "根拠2: Rust の dir の向きは (x,z)=(sin dir, cos dir) なので、射手の向きはその逆",
 #     "補足: br_core へ渡す向きは画面の向き＋180 度（flip_yaw_rad）で、dir は br_core の向きのまま届くため、この式は画面の向きを使う"
 #   ]
 # }
@@ -684,7 +685,15 @@ static func hit_relative_angle(ev: Dictionary, self_yaw_rad: float) -> float:
 	if not ev.has("dir") or is_nan(self_yaw_rad):
 		return NAN
 	var aim_rad := float(int(ev["dir"])) * TAU / 256.0
-	return wrapf(self_yaw_rad - aim_rad, -PI, PI)
+	# 被弾者から見た射手の向き（世界座標）
+	var off_x := -sin(aim_rad)
+	var off_z := -cos(aim_rad)
+	# 自分の視点の前方と右（世界座標）
+	var fwd_x := -sin(self_yaw_rad)
+	var fwd_z := -cos(self_yaw_rad)
+	var right_x := cos(self_yaw_rad)
+	var right_z := -sin(self_yaw_rad)
+	return atan2(off_x * right_x + off_z * right_z, off_x * fwd_x + off_z * fwd_z)
 
 # {
 #   "責務": { "_self_yaw_rad": "source の get_self_state から自分の向きをラジアンで読む" },
