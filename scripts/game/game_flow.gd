@@ -25,11 +25,12 @@
 #     "start_match で source の loot_spots を LootView の show_loot に渡す（_show_initial_loot）"
 #   ],
 #   "補足": [
+#     "online の接続と参加要求は main.gd が行い、参加の受理後に start_match が呼ばれる",
 #     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めず、60Hz で入力を送る（advance_ticks）",
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
 #     "終了の判定は既存の値だけで行う。offline は get_self_state の alive・alive_count と tick、online は take_events の eliminated・match",
 #     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
-#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の参加要求（main.gd は接続まで。参加していないため送った入力はサーバーが読み捨てる）、再戦（ボタンは無効）",
+#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、再戦（ボタンは無効）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -56,6 +57,8 @@ const SELF_ID := 0
 const INPUT_BUTTON_KEYS := ["dash", "jump", "crouch", "fire", "ads"]
 # online の match イベントの phase のうち結果を表す値（net_client.rs の phase_index と合わせる）
 const MATCH_PHASE_RESULT := 2
+# BrNetClient の connection_state の接続済みの値（net_client.rs の STATE_CONNECTED と合わせる）
+const NET_CONNECTED := 2
 # 試合の tick の周波数（Hz）。gdext 側の 1 tick と合わせる
 const TICK_HZ := 60
 # 1 tick の長さ（秒）
@@ -342,14 +345,21 @@ func _can_step() -> bool:
 
 # {
 #   "責務": { "_can_send_input": "今のフレームで online の入力を送ってよいかを判定する" },
-#   "処理": ["出どころが online で source が send_input を持ち、段階が降下中か探索中なら真"],
+#   "処理": [
+#     "出どころが online で source が send_input を持つことを確かめる",
+#     "source が connection_state を持つなら、接続済み（NET_CONNECTED）であることを確かめる",
+#     "段階が降下中か探索中なら真"
+#   ],
 #   "引数": {},
 #   "戻り値": { "ok": "送ってよければ真" },
 #   "副作用": {},
-#   "補足": ["接続前は BrNetClient の send_input が何もしない。未参加の入力はサーバーが読み捨てる"]
+#   "補足": ["参加の受理前は main.gd が start_match を呼ばないため、段階が PHASE_NONE で送らない"]
 # }
 func _can_send_input() -> bool:
 	if _mode != "online" or _source == null or not _source.has_method("send_input"):
+		return false
+	# 未接続の間は送らない（入力も消費しない）
+	if _source.has_method("connection_state") and int(_source.call("connection_state")) != NET_CONNECTED:
 		return false
 	return _phase == PHASE_DESCENT or _phase == PHASE_SEARCH
 

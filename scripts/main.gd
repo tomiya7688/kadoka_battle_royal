@@ -5,12 +5,17 @@
 #     "_source": "試合に使う GameSource（BrWorld または BrNetClient）。開始前は null",
 #     "_mode": "offline または online",
 #     "_connect_address": "--connect= で渡された host:port。未指定なら空文字",
-#     "_token_file": "--token-file= で渡された接続トークンのパス。未指定なら空文字"
+#     "_token_file": "--token-file= で渡された接続トークンのパス。未指定なら空文字",
+#     "_player_name": "--name= で渡された表示名。未指定なら DEFAULT_PLAYER_NAME",
+#     "_waiting_join": "online の接続と参加の完了を待っている間は真",
+#     "_join_sent": "参加要求を送った後は真",
+#     "_status_label": "接続の状況とエラーを画面に出す表示欄。最初に使う時に作る"
 #   },
 #   "処理": [
-#     "起動引数を読む（--offline、--connect=、--token-file=、--server は無視して報告）。engine 側と -- の後ろの両方を読む",
+#     "起動引数を読む（--offline、--connect=、--token-file=、--name=、--server は無視して報告）。engine 側と -- の後ろの両方を読む",
 #     "GameSource の種類を決める",
-#     "game.tscn を読み込み、GameFlow に GameSource を渡して試合を始める"
+#     "game.tscn を読み込み、GameFlow に GameSource を渡して試合を始める",
+#     "online は接続し、参加が受理されてから試合を始める。失敗したら画面にエラーを出し、試合を始めない"
 #   ],
 #   "補足": [
 #     "開始画面（menu.tscn、W3-8）は未実装。引数が無い時は暫定でオフライン開始する",
@@ -26,6 +31,13 @@ const OFFLINE_SEED := 12345
 # 接続トークンを読む補助（scripts/net/connect.gd）
 const Connect := preload("res://scripts/net/connect.gd")
 
+# --name= が無い時の表示名
+const DEFAULT_PLAYER_NAME := "player"
+# BrNetClient の connection_state の値: 切断（net_client.rs の STATE_DISCONNECTED と同じ）
+const NET_DISCONNECTED := 0
+# BrNetClient の connection_state の値: 接続済み（net_client.rs の STATE_CONNECTED と同じ）
+const NET_CONNECTED := 2
+
 # 試合の流れを管理するノード（開始後に作る）
 var _flow = null
 # 試合に使う GameSource（BrWorld または BrNetClient）。開始前は null
@@ -36,6 +48,14 @@ var _mode: String = "offline"
 var _connect_address: String = ""
 # --token-file= で渡された接続トークンのパス
 var _token_file: String = ""
+# --name= で渡された表示名
+var _player_name: String = DEFAULT_PLAYER_NAME
+# online の接続と参加の完了を待っているか
+var _waiting_join: bool = false
+# 参加要求を送ったか
+var _join_sent: bool = false
+# 接続の状況とエラーの表示欄
+var _status_label: Label = null
 
 # {
 #   "責務": { "_ready": "起動引数を解釈し、試合の画面を開始する" },
@@ -59,11 +79,12 @@ func _ready() -> void:
 #     "--offline があれば offline にする",
 #     "--connect= があれば online にし、接続先を保持する",
 #     "--token-file= があれば接続トークンのパスを保持する",
+#     "--name= があれば表示名を保持する",
 #     "--server= は無視して表示する"
 #   ],
 #   "引数": { "args": "起動引数の配列（OS.get_cmdline_args() の結果）" },
 #   "戻り値": [],
-#   "副作用": { "_mode": "決めた種類を保持する", "_connect_address": "接続先を保持する", "_token_file": "トークンのパスを保持する" }
+#   "副作用": { "_mode": "決めた種類を保持する", "_connect_address": "接続先を保持する", "_token_file": "トークンのパスを保持する", "_player_name": "表示名を保持する" }
 # }
 func _parse_args(args: PackedStringArray) -> void:
 	# 引数を1つずつ見る
@@ -75,6 +96,8 @@ func _parse_args(args: PackedStringArray) -> void:
 			_connect_address = arg.substr("--connect=".length())
 		elif arg.begins_with("--token-file="):
 			_token_file = arg.substr("--token-file=".length())
+		elif arg.begins_with("--name="):
+			_player_name = arg.substr("--name=".length())
 		elif arg.begins_with("--server"):
 			# 今は値を使わない。無視したことを残す
 			print("注意: --server は今は無視します（引数: %s）" % arg)
@@ -88,12 +111,14 @@ func _parse_args(args: PackedStringArray) -> void:
 #   "処理": [
 #     "game.tscn を読み込む",
 #     "試合の画面を子ノードとして追加する",
-#     "GameFlow に出どころの種類を渡し、試合を降下から始める"
+#     "GameFlow に出どころの種類を渡す",
+#     "offline はすぐ試合を降下から始める",
+#     "online は接続を始め、試合の開始は _advance_join に任せる"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "子ノード": "試合の画面を追加する" },
-#   "エラー": { "読み込み失敗": "game.tscn を読めない場合は表示して戻る" }
+#   "副作用": { "子ノード": "試合の画面を追加する", "_waiting_join": "online で接続を始めたら真にする" },
+#   "エラー": { "読み込み失敗": "game.tscn を読めない場合は表示して戻る", "online の失敗": "BrNetClient の作成・接続の開始に失敗したら画面に出し、試合を始めない" }
 # }
 func _start_game() -> void:
 	# 試合の画面を読み込む
@@ -111,11 +136,12 @@ func _start_game() -> void:
 		return
 	# 出どころの種類に合わせて GameSource を作る（offline は BrWorld、online は BrNetClient）
 	_source = make_source(_mode)
-	# オンラインは専用サーバーへの接続を試合の開始前に始める
-	if _mode == "online" and _source != null:
-		_connect_online()
 	_flow.set_source(_source, _mode)
 	print("起動: mode=%s connect=%s" % [_mode, _connect_address])
+	# オンラインは参加が受理されるまで試合を始めない
+	if _mode == "online":
+		_connect_online()
+		return
 	_flow.start_match()
 
 # {
@@ -149,24 +175,101 @@ func make_source(mode: String) -> Object:
 #   "責務": { "_connect_online": "トークンを読み、BrNetClient で専用サーバーへの接続を始める" },
 #   "処理": [
 #     "トークンファイルを読む（Connect.read_token）",
-#     "読めれば _source の connect_server に接続先とトークンを渡す",
-#     "失敗したら理由を表示する（試合は GameSource 無しでは進まないため、表示だけ残す）"
+#     "読めれば _source の connect_server に接続先とトークンを渡し、参加の完了待ちにする",
+#     "失敗したら _fail_online で画面に出す"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "通信": "接続を始める", "標準出力": "失敗の理由を表示する" }
+#   "副作用": { "通信": "接続を始める", "画面": "接続中かエラーを表示する", "_waiting_join": "接続を始められたら真にする" }
 # }
 func _connect_online() -> void:
+	if _source == null:
+		_fail_online("BrNetClient を作れません（GDExtension の読み込みに失敗した可能性）")
+		return
 	var read: Dictionary = Connect.read_token(_token_file)
 	if read["error"] != "":
-		print("ERROR: トークンを読めません: %s" % read["error"])
+		_fail_online("トークンを読めません: %s" % read["error"])
 		return
 	if not _source.call("connect_server", _connect_address, read["token"]):
-		print("ERROR: 接続を始められません: %s" % _source.call("last_error"))
+		_fail_online(String(_source.call("last_error")))
+		return
+	_waiting_join = true
+	_join_sent = false
+	_show_status(Connect.state_label(Connect.State.CONNECTING))
 
 # {
-#   "責務": { "_process": "オンラインの時だけ BrNetClient の poll を毎フレーム呼び、通信を進める" },
-#   "処理": ["_mode が online で _source があれば poll(delta) を呼ぶ"],
+#   "責務": { "_advance_join": "接続状態を見て参加要求を一度送り、参加が受理されたら試合を始める" },
+#   "処理": [
+#     "切断されていれば _fail_online で終える",
+#     "接続済みでなければ待つ",
+#     "接続済みで未送信なら join_server に表示名を渡す。送れなければ _fail_online で終える",
+#     "get_self_state の player_id が 0 以上（参加応答を受けた）になったら表示を消し、start_match を呼ぶ"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "通信": "参加要求を送る", "試合": "受理されたら降下から始まる", "_waiting_join・_join_sent": "進み具合を保持する" },
+#   "補足": ["サーバーは満員などで参加を断る時に切断するため、切断として扱う"]
+# }
+func _advance_join() -> void:
+	var state := int(_source.call("connection_state"))
+	if state == NET_DISCONNECTED:
+		_fail_online(String(_source.call("last_error")))
+		return
+	if state != NET_CONNECTED:
+		return
+	if not _join_sent:
+		if not _source.call("join_server", _player_name):
+			_fail_online(String(_source.call("last_error")))
+			return
+		_join_sent = true
+	var self_state: Dictionary = _source.call("get_self_state")
+	if int(self_state.get("player_id", -1)) < 0:
+		return
+	_waiting_join = false
+	_show_status("")
+	print("参加: name=%s player_id=%d" % [_player_name, int(self_state["player_id"])])
+	_flow.start_match()
+
+# {
+#   "責務": { "_fail_online": "online の接続・参加の失敗を画面と標準出力に出し、待ちをやめる" },
+#   "処理": ["参加の完了待ちをやめる", "source があれば切断する", "失敗の表示と理由を画面に出す"],
+#   "引数": { "reason": "失敗の理由" },
+#   "戻り値": [],
+#   "副作用": { "通信": "切断する", "画面": "エラーを表示する", "_waiting_join": "偽にする" }
+# }
+func _fail_online(reason: String) -> void:
+	_waiting_join = false
+	if _source != null:
+		_source.call("disconnect_server")
+	var message := "%s: %s" % [Connect.state_label(Connect.State.FAILED), reason]
+	print(message)
+	_show_status(message)
+
+# {
+#   "責務": { "_show_status": "接続の状況かエラーを画面の中央に出す（空文字なら隠す）" },
+#   "処理": ["表示欄が無ければ、試合の画面より前面の CanvasLayer に作る", "文字を入れ、空なら隠す"],
+#   "引数": { "text": "表示する文字列" },
+#   "戻り値": [],
+#   "副作用": { "子ノード": "初回に CanvasLayer と Label を追加する", "_status_label": "文字と表示の有無を変える" }
+# }
+func _show_status(text: String) -> void:
+	if _status_label == null:
+		var layer := CanvasLayer.new()
+		layer.layer = 10
+		add_child(layer)
+		_status_label = Label.new()
+		_status_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+		_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(_status_label)
+	_status_label.text = text
+	_status_label.visible = text != ""
+
+# {
+#   "責務": { "_process": "オンラインの時だけ BrNetClient の poll を毎フレーム呼び、参加の完了待ちを進める" },
+#   "処理": ["_mode が online で _source があれば poll(delta) を呼ぶ", "参加の完了待ちなら _advance_join を呼ぶ"],
 #   "引数": { "delta": "前フレームからの経過秒" },
 #   "戻り値": [],
 #   "副作用": { "通信": "受信・送信を1フレーム分進める（イベントは GameFlow の take_events が取り出す）" },
@@ -175,3 +278,5 @@ func _connect_online() -> void:
 func _process(delta: float) -> void:
 	if _mode == "online" and _source != null:
 		_source.call("poll", delta)
+		if _waiting_join:
+			_advance_join()

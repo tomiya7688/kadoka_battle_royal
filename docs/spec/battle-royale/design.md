@@ -185,7 +185,7 @@ bin/                                 ビルド成果物の置き場（git 管理
 ### 5.2 同じコードを両方で使う仕組み
 
 - オフライン: GDScript が毎 tick の入力を `BrWorld.step(input)` に渡す。`BrWorld` は `br_core::world` を直接進め、ボット判断も同じ関数で行う。ネットワークは通らない。
-- オンライン: GDScript（`game_flow.gd`）が毎 tick の入力を `BrNetClient.send_input(move_fwd, move_side, yaw_deg, pitch_deg, buttons)` に渡す（試合画面からの参加要求は未接続のため、現状は送った入力をサーバーが読み捨てる）。`BrNetClient` は入力を `br-server` に送ると同時に、手元の `br_core::movement::step` で自分の位置を先読みし、サーバーのスナップショットで補正する。
+- オンライン: GDScript（`game_flow.gd`）が毎 tick の入力を `BrNetClient.send_input(move_fwd, move_side, yaw_deg, pitch_deg, buttons)` に渡す（`main.gd` が接続後に `join_server` を送り、参加の受理後に試合を始める。未接続の間は送らない。接続・参加に失敗した時は画面にエラーを表示し、試合を始めない）。`BrNetClient` は入力を `br-server` に送ると同時に、手元の `br_core::movement::step` で自分の位置を先読みし、サーバーのスナップショットで補正する。
 - 画面側（描画・HUD）は「自分の状態」「他者の状態」「イベント」を同じ形で受け取ります（`GameSource`。`BrWorld` と `BrNetClient` が同じメソッド名を持つ）。描画は出どころを知りません。
 - ボットは両方式で `br_core::bot::decide` を使います。オフラインは `BrWorld`、オンラインは `br-server` のルームが呼びます。
 
@@ -341,7 +341,7 @@ bin/                                 ビルド成果物の置き場（git 管理
 1. 運営者: `br-server keygen` で `server.key` を作り、`server.toml` を書く（`server.public_addr` に公開 IP とポート）。
 2. 運営者: `br-server --config server.toml` で起動する。
 3. 運営者: 参加者ごとに `br-server token --name alice --ttl 24h > alice.token` で発行して渡す。トークンは時間制限つきで、鍵を持つサーバーだけが検証できる。
-4. 参加者: クライアントの接続画面で `host:port` とトークンファイルを指定する（または `--connect=host:port --token-file=alice.token`）。
+4. 参加者: クライアントの接続画面で `host:port` とトークンファイルを指定する（または `--connect=host:port --token-file=alice.token`、表示名は任意で `--name=alice`）。
 5. 自動配布（HTTP の発行窓口）は MVP では作りません（10 章）。
 
 ### 8.5 ログ・終了・ポート

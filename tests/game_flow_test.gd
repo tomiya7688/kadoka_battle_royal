@@ -340,3 +340,61 @@ func test_online_sends_input_per_tick() -> void:
 	check(source.sent.size() == 2, "結果段階では送らない")
 	flow.free()
 	input.free()
+
+# {
+#   "責務": { "test_online_join_before_start": "online は参加が受理されるまで試合を始めず、切断したら始めずにエラーを表示することを検査する" },
+#   "処理": [
+#     "接続状態・参加の受理を切り替えられる最小の source を main.gd に渡す",
+#     "接続中は参加要求を送らず、接続済みで一度だけ送ることを検査する",
+#     "受理前は入力を送らず試合が始まらないこと、受理後に始まり、切断中は送らないことを検査する",
+#     "受理前に切断した場合は、試合を始めずにエラーを表示することを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_online_join_before_start() -> void:
+	var src_script := GDScript.new()
+	src_script.source_code = "extends RefCounted\nvar state := 1\nvar player_id := -1\nvar joins := 0\nvar sent := 0\nfunc connection_state() -> int:\n\treturn state\nfunc join_server(_name: String) -> bool:\n\tjoins += 1\n\treturn true\nfunc get_self_state() -> Dictionary:\n\treturn {\"player_id\": player_id}\nfunc send_input(_f: float, _s: float, _y: float, _p: float, _b: int) -> void:\n\tsent += 1\nfunc last_error() -> String:\n\treturn \"test\"\nfunc disconnect_server() -> void:\n\tstate = 0\n"
+	src_script.reload()
+	var main_script = load("res://scripts/main.gd")
+	var src = src_script.new()
+	var main_node = main_script.new()
+	var flow = FLOW_SCRIPT.new()
+	flow.set_source(src, "online")
+	main_node._source = src
+	main_node._flow = flow
+	main_node._waiting_join = true
+	main_node._advance_join()
+	check(src.joins == 0, "接続中は参加要求を送らない")
+	src.state = 2
+	main_node._advance_join()
+	main_node._advance_join()
+	check(src.joins == 1, "接続済みで参加要求を一度だけ送る")
+	flow.advance_ticks(2.0 / 60.0)
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_NONE and src.sent == 0, "受理前は試合を始めず入力も送らない")
+	src.player_id = 3
+	main_node._advance_join()
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_DESCENT, "受理されたら降下から始まる")
+	src.state = 1
+	flow.advance_ticks(2.0 / 60.0)
+	check(src.sent == 0, "未接続の間は入力を送らない")
+	src.state = 2
+	flow.advance_ticks(2.5 / 60.0)
+	check(src.sent == 2, "接続済みなら入力を送る")
+	flow.free()
+	main_node.free()
+
+	var failed_src = src_script.new()
+	var failed_main = main_script.new()
+	var failed_flow = FLOW_SCRIPT.new()
+	failed_main._source = failed_src
+	failed_main._flow = failed_flow
+	failed_main._waiting_join = true
+	failed_src.state = 0
+	failed_main._advance_join()
+	check(failed_flow.get_phase() == FLOW_SCRIPT.PHASE_NONE, "切断したら試合を始めない")
+	check(failed_main._status_label != null and failed_main._status_label.visible, "切断したらエラーを表示する")
+	check(not failed_main._waiting_join, "切断したら待ちをやめる")
+	failed_flow.free()
+	failed_main.free()
