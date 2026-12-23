@@ -112,6 +112,9 @@ jobs:
       - name: Build br_server (release)
         run: cargo build --release -p br_server
       - name: Run two-process integration test
+        env:
+          # 試合は実時間で約5分かかるため、既定の 120 秒では結果まで届かない
+          TIMEOUT_S: "800"
         run: bash tests/integration/two_process.sh
 
   test-windows:
