@@ -15,6 +15,8 @@ extends "res://tests/test_case.gd"
 const HUD_SCRIPT := preload("res://scripts/ui/hud.gd")
 # 検査で使うミニマップのスクリプト
 const MINIMAP_SCRIPT := preload("res://scripts/ui/minimap.gd")
+# 被弾の相対角度を求める静的関数を検査するため、試合画面のスクリプト
+const GAME_FLOW_SCRIPT := preload("res://scripts/game/game_flow.gd")
 
 # {
 #   "責務": { "_near": "2つの実数が誤差の範囲で等しいかを判定する" },
@@ -109,7 +111,37 @@ func test_hit_marker_expires() -> void:
 	hud.free()
 
 # {
-#   "責務": { "test_kill_feed_text": "撃破の表示文字列が撃破者の有無と順位に応じて組み立てられることを検査する" },
+#   "責務": { "test_hit_marker_state": "被弾マーカーが方向付きと方向なしの両方で追加され、表示秒数を過ぎると消えることを検査する" },
+#   "処理": [
+#     "方向付きの被弾で角度が入ったマーカーが1件増えることを検査する",
+#     "方向なしの被弾で角度が NAN のマーカーが1件増えることを検査する",
+#     "表示秒数の途中では残り、過ぎると両方とも消えることを検査する",
+#     "dir と自分の yaw から相対角度を求める計算を検査する（dir が無い時と yaw が無い時は NAN）"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "検査が失敗すると記録される" }
+# }
+func test_hit_marker_state() -> void:
+	var hud = HUD_SCRIPT.new()
+	hud.show_hit_from(0.5)
+	hud.show_hit_center()
+	check(hud._hits.size() == 2, "方向付きと方向なしの2件が追加される")
+	check(_near(float(hud._hits[0]["angle"]), 0.5), "方向付きの角度が入る")
+	check(is_nan(float(hud._hits[1]["angle"])), "方向なしの角度は NAN になる")
+	hud._process(0.5)
+	check(hud._hits.size() == 2, "表示秒数の途中では残る")
+	hud._process(0.5)
+	check(hud._hits.is_empty(), "表示秒数を過ぎると両方とも消える")
+	hud.free()
+	# 相対角度: dir 64 は 90 度（PI/2）。自分の向きが 0 なら PI/2、向きが PI/2 なら 0
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, 0.0), PI / 2.0), "dir から相対角度を求める")
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, PI / 2.0), 0.0), "自分の向きを引く")
+	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"type": "hit"}, 0.0)), "dir が無ければ NAN")
+	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, NAN)), "自分の yaw が無ければ NAN")
+
+# {
+#   "責務": { "test_kill_feed_text":"撃破の表示文字列が撃破者の有無と順位に応じて組み立てられることを検査する" },
 #   "処理": [
 #     "撃破者がいる時は「P撃破者 → P被撃破者 撃破」になることを検査する",
 #     "外部要因（撃破者 -1）の時は脱落の文型になることを検査する",

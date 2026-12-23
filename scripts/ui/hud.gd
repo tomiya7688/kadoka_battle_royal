@@ -16,7 +16,7 @@
 #     "alive_count": "生存者数",
 #     "storm_stage": "現在のストーム段階（1〜6）",
 #     "storm_next_sec": "次の縮小までの残り秒",
-#     "_hits": "被弾マーカーの一覧（角度と残り秒）"
+#     "_hits": "被弾マーカーの一覧（角度と残り秒。角度が NAN なら方向なしで、画面の縁の赤い枠を描く）"
 #   },
 #   "補足": [
 #     "角度は自分の向きを 0 とし、時計回りが正（0 = 前方、PI/2 = 右）",
@@ -26,8 +26,10 @@
 # }
 extends Control
 
-# 被弾マーカーの表示秒数
-const HIT_MARKER_SECONDS := 1.0
+# 被弾マーカーの表示秒数（設計書 game-design.md の 0.8s に合わせる）
+const HIT_MARKER_SECONDS := 0.8
+# 方向が分からない被弾を出す時の、画面の縁の太さ（px）
+const HIT_EDGE_PX := 24.0
 # 画面端からマーカーまでの余白（px）
 const EDGE_MARGIN := 48.0
 # マーカーの大きさ（px）
@@ -141,6 +143,19 @@ static func edge_position(angle: float, screen_size: Vector2, margin: float) -> 
 # }
 func show_hit_from(angle: float) -> void:
 	_hits.append({"angle": angle, "left": HIT_MARKER_SECONDS})
+	if is_inside_tree():
+		queue_redraw()
+
+# {
+#   "責務": { "show_hit_center": "方向が分からない被弾を、画面の縁の赤い枠として出す" },
+#   "処理": ["角度に NAN を入れたマーカーを一覧に追加する（描画時に縁の枠として描く）", "再描画を予約する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "_hits": "方向なしのマーカーを1件追加する" },
+#   "補足": ["自分の yaw が取れない時や、被弾イベントに dir が無い時に使う"]
+# }
+func show_hit_center() -> void:
+	_hits.append({"angle": NAN, "left": HIT_MARKER_SECONDS})
 	if is_inside_tree():
 		queue_redraw()
 
@@ -281,13 +296,20 @@ func _draw() -> void:
 	# 上中央: ストーム段階と次の縮小まで
 	draw_string(font, Vector2(w * 0.5 - 200, 36), "ストーム %d段階  次の縮小まで %s" % [storm_stage, format_storm_seconds(storm_next_sec)], HORIZONTAL_ALIGNMENT_CENTER, 400, 20, Color(1, 0.9, 0.4))
 
-	# 被弾方向マーカー: 画面端に三角形を描く
+	# 被弾マーカー: 方向があれば画面端に三角形、方向が無ければ画面の縁に赤い枠を描く
 	for hit in _hits:
 		var angle := float(hit["angle"])
-		var pos := edge_position(angle, size, EDGE_MARGIN)
-		var dir := Vector2(sin(angle), -cos(angle))
 		# 残り秒に応じて透明度を下げる
 		var alpha := clampf(float(hit["left"]) / HIT_MARKER_SECONDS, 0.0, 1.0)
+		if is_nan(angle):
+			var frame := Color(1, 0.2, 0.2, alpha * 0.6)
+			draw_rect(Rect2(0, 0, w, HIT_EDGE_PX), frame)
+			draw_rect(Rect2(0, h - HIT_EDGE_PX, w, HIT_EDGE_PX), frame)
+			draw_rect(Rect2(0, 0, HIT_EDGE_PX, h), frame)
+			draw_rect(Rect2(w - HIT_EDGE_PX, 0, HIT_EDGE_PX, h), frame)
+			continue
+		var pos := edge_position(angle, size, EDGE_MARGIN)
+		var dir := Vector2(sin(angle), -cos(angle))
 		var side := Vector2(-dir.y, dir.x)
 		var points := PackedVector2Array([
 			pos + dir * MARKER_SIZE,

@@ -25,7 +25,8 @@
 #     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）。結果の検知も offline のみ",
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
 #     "終了の判定は既存の API（get_self_state の alive・alive_count、tick）だけで行う。段階と勝者を返す Rust の API は作らない（BrWorld に無いため）",
-#     "未接続: 被弾方向（hit）、初期の拾得物一覧（show_loot）",
+#     "被弾マーカー（hit で target が自分）は接続済み。dir が無い時と自分の yaw が取れない時は中央の赤い枠",
+#     "未接続: 初期の拾得物一覧（show_loot）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -493,14 +494,14 @@ func _confirmed_rank() -> int:
 #   "責務": { "dispatch_event": "試合のイベント1件を、担当の表示と結果の集計へ振り分ける" },
 #   "処理": [
 #     "eliminated は HUD の apply_event に渡す（撃破表示）。自分の撃破なら撃破数を増やし、自分の脱落なら経過秒を覚える",
-#     "hit は shooter が自分なら与ダメージに足す（被弾方向の表示は未接続のため HUD へは渡さない）",
+#     "hit は shooter が自分なら与ダメージに足す。target が自分なら被弾マーカーを出す（_show_hit_marker）",
 #     "picked は LootView の remove_picked に渡す（拾得物の箱を消す）",
 #     "それ以外は何もしない"
 #   ],
 #   "引数": { "ev": "take_events が返したイベントの辞書（type を持つ）" },
 #   "戻り値": [],
 #   "副作用": {
-#     "HUD": "撃破なら撃破表示が1件増える",
+#     "HUD": "撃破なら撃破表示が1件増える。自分への被弾なら被弾マーカーが1件増える",
 #     "LootView": "拾われた箱が消える",
 #     "_kills": "自分の撃破なら増える",
 #     "_damage_dealt": "自分の与ダメージなら増える",
@@ -508,7 +509,7 @@ func _confirmed_rank() -> int:
 #     "_self_rank": "自分が脱落し placement があった時に順位を入れる（pump_events）"
 #   },
 #   "補足": [
-#     "被弾（hit）の方向は撃った者の位置から求める必要があるため、HUD へは振り分けない（未接続）",
+#     "現在の hit イベントは dir を持たないため、被弾マーカーは中央の赤い枠になる（dir を足す作業は別途）",
 #     "HUD の apply_event に渡す自分の ID は SELF_ID（offline の BrWorld と同じ 0）"
 #   ]
 # }
@@ -524,6 +525,69 @@ func dispatch_event(ev: Dictionary) -> void:
 		"hit":
 			if int(ev.get("shooter", -1)) == SELF_ID:
 				_damage_dealt += float(ev.get("damage", 0.0))
+			if int(ev.get("target", -1)) == SELF_ID:
+				_show_hit_marker(ev)
 		"picked":
 			if _loot_view != null:
 				_loot_view.remove_picked(ev)
+
+# {
+#   "責務": { "_show_hit_marker": "自分への被弾を HUD の被弾マーカーとして出す" },
+#   "処理": [
+#     "自分の yaw（ラジアン）と hit の dir から相対角度を求める（hit_relative_angle）",
+#     "相対角度が求まれば show_hit_from に渡す",
+#     "求まらなければ show_hit_center で中央の赤い枠を出す"
+#   ],
+#   "引数": { "ev": "target が自分の hit イベントの辞書" },
+#   "戻り値": [],
+#   "副作用": { "HUD": "被弾マーカーが1件増える" }
+# }
+func _show_hit_marker(ev: Dictionary) -> void:
+	if _hud == null:
+		return
+	var rel := hit_relative_angle(ev, _self_yaw_rad())
+	if is_nan(rel):
+		_hud.show_hit_center()
+	else:
+		_hud.show_hit_from(rel)
+
+# {
+#   "責務": { "hit_relative_angle": "被弾の絶対 yaw（8bit）から自分の向きを引き、相対角度を求める（純粋な計算）" },
+#   "処理": [
+#     "ev に dir が無ければ NAN を返す",
+#     "dir（8bit）を度に戻し（360 / 256 倍）、ラジアンにする",
+#     "自分の yaw が NAN なら NAN を返す",
+#     "差を -PI〜PI に折り返す"
+#   ],
+#   "引数": {
+#     "ev": "hit イベントの辞書（dir は任意の 8bit 整数）",
+#     "self_yaw_rad": "自分の向き（ラジアン）。取れなければ NAN"
+#   },
+#   "戻り値": { "angle": "自分の向きを 0 とした被弾方向（ラジアン・時計回り）。求まらなければ NAN" },
+#   "副作用": {},
+#   "補足": ["向きの符号は HUD の角度（時計回りが正）と同じく、dir から自分の yaw を引く向きで扱う"]
+# }
+static func hit_relative_angle(ev: Dictionary, self_yaw_rad: float) -> float:
+	if not ev.has("dir") or is_nan(self_yaw_rad):
+		return NAN
+	var dir_deg := float(int(ev["dir"])) * 360.0 / 256.0
+	return wrapf(deg_to_rad(dir_deg) - self_yaw_rad, -PI, PI)
+
+# {
+#   "責務": { "_self_yaw_rad": "source の get_self_state から自分の向きをラジアンで読む" },
+#   "処理": [
+#     "source が get_self_state を持ち、yaw キーがあれば読む",
+#     "offline（BrWorld）の yaw はラジアン、online（BrNetClient）の yaw は度なので、度のときはラジアンに直す"
+#   ],
+#   "引数": {},
+#   "戻り値": { "yaw": "自分の向き（ラジアン）。読めなければ NAN" },
+#   "副作用": {}
+# }
+func _self_yaw_rad() -> float:
+	if _source == null or not _source.has_method("get_self_state"):
+		return NAN
+	var state: Dictionary = _source.call("get_self_state")
+	if not state.has("yaw"):
+		return NAN
+	var yaw := float(state["yaw"])
+	return yaw if _mode == "offline" else deg_to_rad(yaw)
