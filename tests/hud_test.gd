@@ -116,7 +116,8 @@ func test_hit_marker_expires() -> void:
 #     "方向付きの被弾で角度が入ったマーカーが1件増えることを検査する",
 #     "方向なしの被弾で角度が NAN のマーカーが1件増えることを検査する",
 #     "表示秒数の途中では残り、過ぎると両方とも消えることを検査する",
-#     "dir（照準の向き）に +180 度した射手の方向と自分の yaw から相対角度を求める計算を検査する（dir が無い時と yaw が無い時は NAN）"
+#     "自分の yaw と dir（射手の照準の向き）から視点基準の角度（yaw - dir）を求める計算を検査する（dir が無い時と yaw が無い時は NAN）",
+#     "Godot の Basis から求めた画面の前・右との内積と、同じ角度になることを検査する"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
@@ -134,15 +135,24 @@ func test_hit_marker_state() -> void:
 	hud._process(0.5)
 	check(hud._hits.is_empty(), "表示秒数を過ぎると両方とも消える")
 	hud.free()
-	# 相対角度: dir は射手の照準の向き。射手の方向は dir+180 度。
-	# dir 192（照準は -x）なら射手は +x 側（90 度）。自分の向きが 0 なら PI/2、向きが PI/2 なら 0
-	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, 0.0), PI / 2.0), "dir 192 は射手が +x 側で PI/2")
-	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, PI / 2.0), 0.0), "自分の向きを引く")
-	# 照準 dir 0（+z）の射手は 180 度。-PI〜PI の端なので、-PI でも PI でも可
-	var wrap_angle: float = GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 0}, 0.0)
-	check(_near(wrap_angle, -PI) or _near(wrap_angle, PI), "dir 0 は射手が -z 側で ±PI（端の折り返し）")
-	# 照準 dir 64（+x）の射手は -x 側（-90 度）。自分の向きが 0 なら -PI/2
-	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, 0.0), -PI / 2.0), "dir 64 は射手が -x 側で -PI/2")
+	# 視点基準の角度は 自分の yaw - dir。yaw 0 の画面の前方は -z、右は +x。
+	# dir 192（照準は -x）の射手は +x 側なので右。yaw PI/2（前方は -x）なら真後ろ
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, 0.0), PI / 2.0), "dir 192 は右（PI/2）")
+	var back: float = GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 192}, PI / 2.0)
+	check(_near(absf(back), PI), "yaw PI/2 で dir 192 は真後ろ（±PI）")
+	# 照準 dir 0（+z）の射手は -z 側で前方
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 0}, 0.0), 0.0), "dir 0 は前方（0）")
+	# 照準 dir 64（+x）の射手は -x 側で左
+	check(_near(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, 0.0), -PI / 2.0), "dir 64 は左（-PI/2）")
+	# Godot の回転から求めた画面の前・右と突き合わせる
+	for yaw in [-2.5, -0.7, 0.0, 1.1, 2.9]:
+		for dir in [0, 17, 64, 150, 192, 255]:
+			var view := Basis(Vector3.UP, yaw)
+			var aim := float(dir) * TAU / 256.0
+			var to_shooter := -Vector3(sin(aim), 0.0, cos(aim))
+			var expected := atan2(to_shooter.dot(view.x), to_shooter.dot(-view.z))
+			var actual: float = GAME_FLOW_SCRIPT.hit_relative_angle({"dir": dir}, yaw)
+			check(absf(angle_difference(expected, actual)) <= 0.001, "視点の基底と一致する（yaw %s・dir %d）" % [yaw, dir])
 	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"type": "hit"}, 0.0)), "dir が無ければ NAN")
 	check(is_nan(GAME_FLOW_SCRIPT.hit_relative_angle({"dir": 64}, NAN)), "自分の yaw が無ければ NAN")
 

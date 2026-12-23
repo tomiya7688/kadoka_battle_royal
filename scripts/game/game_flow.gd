@@ -6,10 +6,12 @@
 #     "_mode": "起動時に決めた出どころの種類（offline / online）",
 #     "_hud": "撃破表示などを出す HUD（build_views で作る）",
 #     "_loot_view": "拾得物の箱の表示（build_views で作る）",
-#     "_input": "自分の入力を集める PlayerInput（build_views で作る）",
+#     "_input_source": "自分の入力を集める PlayerInput（build_views で作る）",
 #     "_tick_acc": "tick に変換しきれていないフレーム時間の蓄積（秒）",
 #     "_self_out_s": "自分が脱落した時点の試合経過秒（未脱落は -1）",
-#     "_self_rank": "自分が脱落した時の順位（脱落イベントの placement。offline のイベントには無いため -1）"
+#     "_self_rank": "自分が脱落した時の順位（脱落イベントの placement。offline のイベントには無いため -1）",
+#     "_online_over": "online の match イベントが結果（phase 2）を知らせたか",
+#     "_match_winner": "online の結果の match イベントの勝者 ID（不明は -1）"
 #   },
 #   "処理": [
 #     "main.gd から GameSource と出どころの種類を受け取る",
@@ -19,14 +21,15 @@
 #     "毎フレーム advance_ticks で、offline かつ降下・探索中だけ 60Hz の tick を蓄積分だけ進める",
 #     "毎フレーム source の take_events を取り出し、eliminated は HUD へ、picked は LootView へ流す（pump_events・dispatch_event）",
 #     "毎フレーム offline の試合の get_self_state を HUD の apply_state に渡す（_refresh_hud）",
-#     "offline で自分が脱落したか、生存者が1人以下になったら結果段階へ移し、ResultView の show_result に結果を渡す（_check_match_end）"
+#     "offline は自分の脱落か生存者1人以下、online は自分の脱落イベントか結果の match イベントで結果段階へ移し、ResultView の show_result に結果を渡す（_check_match_end）",
+#     "start_match で source の loot_spots を LootView の show_loot に渡す（_show_initial_loot）"
 #   ],
 #   "補足": [
-#     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）。結果の検知も offline のみ",
+#     "online は BrNetClient の poll と take_events で進むため、ここでは tick を進めない（従来どおり）",
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
-#     "終了の判定は既存の API（get_self_state の alive・alive_count、tick）だけで行う。段階と勝者を返す Rust の API は作らない（BrWorld に無いため）",
+#     "終了の判定は既存の値だけで行う。offline は get_self_state の alive・alive_count と tick、online は take_events の eliminated・match",
 #     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
-#     "未接続: 初期の拾得物一覧（show_loot）",
+#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の参加要求と入力の送信（main.gd は接続まで）、再戦（ボタンは無効）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -49,6 +52,8 @@ const PLAYER_INPUT_SCRIPT := preload("res://scripts/game/player_input.gd")
 const RESULT_SCENE := preload("res://scenes/result.tscn")
 # 自分のプレイヤー ID（offline の BrWorld の SELF_ID＝world_bridge.rs の 0 と合わせる）
 const SELF_ID := 0
+# online の match イベントの phase のうち結果を表す値（net_client.rs の phase_index と合わせる）
+const MATCH_PHASE_RESULT := 2
 # 試合の tick の周波数（Hz）。gdext 側の 1 tick と合わせる
 const TICK_HZ := 60
 # 1 tick の長さ（秒）
@@ -72,7 +77,7 @@ var _hud: Control = null
 # 拾得物の箱の表示（build_views で作る）
 var _loot_view: Node3D = null
 # 自分の入力を集める PlayerInput（build_views で作る）
-var _input: Node = null
+var _input_source: Node = null
 # 結果画面（build_views で作る。result.gd の show_result で結果を出す）
 var _result_view: Control = null
 # tick に変換しきれていないフレーム時間の蓄積（秒）
@@ -85,6 +90,10 @@ var _damage_dealt: float = 0.0
 var _self_out_s: float = -1.0
 # 自分が脱落した時の順位（脱落イベントの placement。offline では入らない）。脱落していなければ -1
 var _self_rank: int = -1
+# online の match イベントが結果（phase 2）を知らせたか
+var _online_over: bool = false
+# online の結果の勝者 ID。不明は -1
+var _match_winner: int = -1
 # 試合開始時の参加人数（開始時の生存者数）。読めなければ 0 のまま
 var _entrants: int = 0
 
@@ -106,19 +115,37 @@ func set_source(source: Object, mode: String) -> void:
 
 # {
 #   "責務": { "start_match": "試合を降下の段階から始める" },
-#   "処理": ["参加人数を get_self_state の alive_count から控える（読めなければ 0）", "降下の段階へ進める", "段階変更を通知する"],
+#   "処理": ["前の試合の online の終了の記録を消す", "参加人数を get_self_state の alive_count から控える（読めなければ 0）", "初期の拾得物を表示する", "降下の段階へ進める", "段階変更を通知する"],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "_entrants": "参加人数を控える", "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
+#   "副作用": { "_online_over・_match_winner": "初期値に戻す", "_entrants": "参加人数を控える", "LootView": "拾得物の箱を作る", "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
 # }
 func start_match() -> void:
+	# 前の試合の終了の記録を消す
+	_online_over = false
+	_match_winner = -1
 	# 参加人数（開始時の生存者数）を控える。source が無ければ 0 のまま
 	_entrants = 0
 	if _source != null:
 		var state: Dictionary = _source.call("get_self_state")
 		_entrants = int(state.get("alive_count", 0))
+	# 初期の拾得物を箱として出す
+	_show_initial_loot()
 	# 降下の段階へ移す
 	_set_phase(PHASE_DESCENT)
+
+# {
+#   "責務": { "_show_initial_loot": "source の拾得物の一覧を LootView に渡して箱を出す" },
+#   "処理": ["LootView があり source が loot_spots を持つ時だけ、その一覧を show_loot に渡す"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "LootView": "拾得物の箱を作り直す" },
+#   "補足": ["offline（BrWorld）は loot_spots を持つ。online（BrNetClient）は持たないため、何も出さない"]
+# }
+func _show_initial_loot() -> void:
+	if _loot_view == null or _source == null or not _source.has_method("loot_spots"):
+		return
+	_loot_view.show_loot(_source.call("loot_spots"))
 
 # {
 #   "責務": { "begin_search": "降下の後、探索の段階へ進める" },
@@ -233,7 +260,7 @@ func _ready() -> void:
 #   "副作用": {
 #     "_hud": "HUD を作って保持する",
 #     "_loot_view": "LootView を作って保持する",
-#     "_input": "PlayerInput を作って保持する",
+#     "_input_source": "PlayerInput を作って保持する",
 #     "_result_view": "結果画面を作って保持する（最初は非表示）",
 #     "子ノード": "CanvasLayer・LootView・PlayerInput を追加する"
 #   }
@@ -252,8 +279,8 @@ func build_views() -> void:
 	_loot_view = LOOT_VIEW_SCRIPT.new()
 	add_child(_loot_view)
 	# 自分の入力と視点を作る（キー・マウスは PlayerInput が溜める）
-	_input = PLAYER_SCENE.instantiate()
-	add_child(_input)
+	_input_source = PLAYER_SCENE.instantiate()
+	add_child(_input_source)
 	# 結果画面は試合の結果段階まで隠しておく（HUD より前面に出す）
 	_result_view = RESULT_SCENE.instantiate()
 	_result_view.visible = false
@@ -273,7 +300,7 @@ func build_views() -> void:
 #   "副作用": {
 #     "_tick_acc": "蓄積を増減する",
 #     "source": "step により試合が tick 分だけ進む",
-#     "_input": "read_input により視点と溜めた入力を消費する"
+#     "_input_source": "read_input により視点と溜めた入力を消費する"
 #   },
 #   "補足": ["step の後のイベントは、同じフレームの pump_events で取り出す"]
 # }
@@ -310,16 +337,16 @@ func _can_step() -> bool:
 # {
 #   "責務": { "_read_input": "1 tick 分の入力辞書を作る（PlayerInput があれば視点と溜めた入力から、無ければ空の入力から）" },
 #   "処理": [
-#     "_input があれば read_input(delta) の結果を返す",
+#     "_input_source があれば read_input(delta) の結果を返す",
 #     "無ければ PlayerInput.make_input で、移動・押下の無い入力を作って返す"
 #   ],
 #   "引数": { "delta": "この tick の長さ（秒）" },
 #   "戻り値": { "input": "入力辞書（player_input.gd の make_input の形）" },
-#   "副作用": { "_input": "あれば視点と溜めた入力を消費する" }
+#   "副作用": { "_input_source": "あれば視点と溜めた入力を消費する" }
 # }
 func _read_input(delta: float) -> Dictionary:
-	if _input != null and _input.has_method("read_input"):
-		return _input.call("read_input", delta)
+	if _input_source != null and _input_source.has_method("read_input"):
+		return _input_source.call("read_input", delta)
 	return PLAYER_INPUT_SCRIPT.make_input(Vector2.ZERO, 0.0, 0.0, {}, {}, 0, 0)
 
 # {
@@ -341,9 +368,9 @@ func _process(delta: float) -> void:
 	_refresh_hud()
 
 # {
-#   "責務": { "_check_match_end": "offline の試合が終わったかを調べ、終わっていれば結果段階へ移して結果を渡す" },
+#   "責務": { "_check_match_end": "試合が終わったかを調べ、終わっていれば結果段階へ移して結果を渡す" },
 #   "処理": [
-#     "_can_step が偽（結果段階など）なら何もしない",
+#     "降下中・探索中でなければ何もしない",
 #     "_match_over が真なら、結果の辞書を作って show_result に渡す"
 #   ],
 #   "引数": {},
@@ -351,7 +378,7 @@ func _process(delta: float) -> void:
 #   "副作用": { "_phase": "終わっていれば PHASE_RESULT に変わる", "結果画面": "表示される" }
 # }
 func _check_match_end() -> void:
-	if not _can_step():
+	if _phase != PHASE_DESCENT and _phase != PHASE_SEARCH:
 		return
 	if _match_over():
 		show_result(_build_result())
@@ -359,16 +386,19 @@ func _check_match_end() -> void:
 # {
 #   "責務": { "_match_over": "自分が脱落した、または生存者が1人以下になったかを既存の状態から判定する" },
 #   "処理": [
-#     "get_self_state の alive（自分の生存）と alive_count（生存者数）を読む",
+#     "online は、自分の脱落イベント（_self_out_s）か結果の match イベント（_online_over）を受けていれば真",
+#     "offline は get_self_state の alive（自分の生存）と alive_count（生存者数）を読む",
 #     "tick が 0 なら試合が始まっていないとみなして偽（開始失敗時の誤検知を防ぐ）",
 #     "自分が脱落、または生存者数が 1 以下なら真"
 #   ],
 #   "引数": {},
 #   "戻り値": { "over": "試合が終わっていれば真" },
 #   "副作用": {},
-#   "補足": ["勝敗判定は要件どおり『生存者が1人』または『プレイヤー脱落』。段階を返す Rust の API が無いため GDScript で判定する"]
+#   "補足": ["勝敗判定は要件どおり『生存者が1人』または『プレイヤー脱落』", "online の get_self_state には alive が無いため、サーバーから届くイベントで判定する"]
 # }
 func _match_over() -> bool:
+	if _mode == "online":
+		return _online_over or _self_out_s >= 0.0
 	if _source == null or not _source.has_method("get_self_state") or not _source.has_method("tick"):
 		return false
 	if int(_source.call("tick")) <= 0:
@@ -381,7 +411,8 @@ func _match_over() -> bool:
 #   "責務": { "_build_result": "自分の結果（勝者・撃破数・生存時間・与ダメージ）を result.gd の形の辞書にする" },
 #   "処理": [
 #     "生存時間は、脱落していればその時点、生き残っていれば試合の経過秒にする",
-#     "生存者が1人で自分が生きていれば、勝者は自分（ID 0）、順位は1位にする",
+#     "offline は生存者が1人で自分が生きていれば、online は結果の match の勝者が自分なら、勝ちにする",
+#     "勝った時の winner_id は結果画面の「自分」を表す SELF_ID にする",
 #     "確定した順位（_confirmed_rank。Rust の値）が取れた時だけ rank を入れる。取れなければ入れない"
 #   ],
 #   "引数": {},
@@ -392,6 +423,9 @@ func _match_over() -> bool:
 func _build_result() -> Dictionary:
 	var state: Dictionary = _source.call("get_self_state")
 	var won := bool(state.get("alive", false)) and int(state.get("alive_count", 0)) == 1
+	# online は alive が無いため、サーバーが知らせた勝者と自分の ID を比べる
+	if _mode == "online":
+		won = _match_winner == _self_id()
 	var survived := _self_out_s if _self_out_s >= 0.0 else _match_seconds()
 	var result := {
 		"self_won": won,
@@ -464,7 +498,7 @@ func pump_events() -> void:
 		var item: Dictionary = ev
 		dispatch_event(item)
 		var kind := String(item.get("type", ""))
-		var is_self_out := kind == "eliminated" and int(item.get("victim", -1)) == SELF_ID
+		var is_self_out := kind == "eliminated" and int(item.get("victim", -1)) == _self_id()
 		var is_result := kind == "match"
 		if _self_rank < 0 and (is_self_out or is_result):
 			var placement := int(item.get("placement", -1))
@@ -494,6 +528,7 @@ func _confirmed_rank() -> int:
 #   "責務": { "dispatch_event": "試合のイベント1件を、担当の表示と結果の集計へ振り分ける" },
 #   "処理": [
 #     "eliminated は HUD の apply_event に渡す（撃破表示）。自分の撃破なら撃破数を増やし、自分の脱落なら経過秒を覚える",
+#     "match は結果（phase 2）なら終了と勝者を覚える",
 #     "hit は shooter が自分なら与ダメージに足す。target が自分なら被弾マーカーを出す（_show_hit_marker）",
 #     "picked は LootView の remove_picked に渡す（拾得物の箱を消す）",
 #     "それ以外は何もしない"
@@ -510,26 +545,51 @@ func _confirmed_rank() -> int:
 #   },
 #   "補足": [
 #     "hit イベントは dir（射手の向き・8bit）を持つ。dir と自分の yaw が取れれば方向付きのマーカーになり、取れなければ中央の赤い枠になる",
-#     "HUD の apply_event に渡す自分の ID は SELF_ID（offline の BrWorld と同じ 0）"
+#     "自分の ID は _self_id（offline は 0、online はサーバーが割り当てた player_id）"
 #   ]
 # }
 func dispatch_event(ev: Dictionary) -> void:
+	var self_id := _self_id()
 	match String(ev.get("type", "")):
 		"eliminated":
 			if _hud != null:
-				_hud.apply_event(ev, SELF_ID)
-			if int(ev.get("killer", -1)) == SELF_ID:
+				_hud.apply_event(ev, self_id)
+			if int(ev.get("killer", -1)) == self_id:
 				_kills += 1
-			if int(ev.get("victim", -1)) == SELF_ID and _self_out_s < 0.0:
+			if int(ev.get("victim", -1)) == self_id and _self_out_s < 0.0:
 				_self_out_s = _match_seconds()
 		"hit":
-			if int(ev.get("shooter", -1)) == SELF_ID:
+			if int(ev.get("shooter", -1)) == self_id:
 				_damage_dealt += float(ev.get("damage", 0.0))
-			if int(ev.get("target", -1)) == SELF_ID:
+			if int(ev.get("target", -1)) == self_id:
 				_show_hit_marker(ev)
 		"picked":
 			if _loot_view != null:
 				_loot_view.remove_picked(ev)
+		"match":
+			if int(ev.get("phase", -1)) == MATCH_PHASE_RESULT:
+				_online_over = true
+				_match_winner = int(ev.get("winner", -1))
+
+# {
+#   "責務": { "_self_id": "試合のイベントで自分を指す ID を返す" },
+#   "処理": [
+#     "online で get_self_state の player_id が 0 以上なら、その値",
+#     "online で参加前は、どのイベントの ID とも一致しない -2（-1 は撃破者なしに使われるため避ける）",
+#     "offline は SELF_ID"
+#   ],
+#   "引数": {},
+#   "戻り値": { "id": "自分のプレイヤー ID" },
+#   "副作用": {}
+# }
+func _self_id() -> int:
+	if _mode != "online":
+		return SELF_ID
+	if _source == null or not _source.has_method("get_self_state"):
+		return -2
+	var state: Dictionary = _source.call("get_self_state")
+	var id := int(state.get("player_id", -1))
+	return id if id >= 0 else -2
 
 # {
 #   "責務": { "_show_hit_marker": "自分への被弾を HUD の被弾マーカーとして出す" },
@@ -552,30 +612,31 @@ func _show_hit_marker(ev: Dictionary) -> void:
 		_hud.show_hit_from(rel)
 
 # {
-#   "責務": { "hit_relative_angle": "射手の方向（dir の照準の向きに +180 度）から自分の向きを引き、射手の相対角度を求める（純粋な計算）" },
+#   "責務": { "hit_relative_angle": "被弾者の視点から見た射手の方向の角度を求める（純粋な計算）" },
 #   "処理": [
-#     "ev に dir が無ければ NAN を返す",
-#     "dir（8bit・射手の照準の向き）を度に戻し（360 / 256 倍）、+180 度して射手の方向にする",
-#     "自分の yaw が NAN なら NAN を返す",
-#     "射手の方向から自分の yaw を引き、-PI〜PI に折り返す"
+#     "ev に dir が無いか、自分の yaw が NAN なら NAN を返す",
+#     "dir（8bit・射手の照準の向き）をラジアンに戻す（360 / 256 度刻み）",
+#     "自分の yaw から射手の照準の向きを引き、-PI〜PI に折り返す"
 #   ],
 #   "引数": {
 #     "ev": "hit イベントの辞書（dir は射手の照準の向き・任意の 8bit 整数）",
-#     "self_yaw_rad": "自分の向き（ラジアン）。取れなければ NAN"
+#     "self_yaw_rad": "自分の向き（ラジアン）。PlayerInput が Node3D の rotation.y に入れる yaw。取れなければ NAN"
 #   },
-#   "戻り値": { "angle": "自分の向きを 0 とした射手の方向（ラジアン・時計回り）。求まらなければ NAN" },
+#   "戻り値": { "angle": "画面の前方を 0 とした射手の方向（ラジアン・時計回りが正）。求まらなければ NAN" },
 #   "副作用": {},
 #   "補足": [
-#     "dir は射手の照準の向きなので、射手は被弾者から見て dir+180 度の方向にいる。マーカーは撃ってきた射手の方向を指す",
-#     "符号は HUD の角度（時計回りが正）と同じく、射手の方向から自分の yaw を引く向きで扱う"
+#     "根拠1: player_input.gd の yaw（度）は符号を変えずに Rust へ渡り（world_bridge.rs は to_radians だけ）、get_self_state で同じ値が戻る",
+#     "根拠2: 画面の前方は (x,z)=(-sin yaw, -cos yaw)、右は (cos yaw, -sin yaw)（Godot の rotation.y とカメラの -Z）",
+#     "根拠3: Rust の照準は (sin dir, cos dir) なので、射手の方向はその逆の (-sin dir, -cos dir)",
+#     "根拠2と3の内積から、前成分は cos(yaw - dir)、右成分は sin(yaw - dir) となり、角度は yaw - dir",
+#     "注意: Rust の前方 (sin, cos) はカメラの前方と逆向き（射撃・移動の別の不具合）。Rust へ渡す yaw を変える時は、この式も見直す"
 #   ]
 # }
 static func hit_relative_angle(ev: Dictionary, self_yaw_rad: float) -> float:
 	if not ev.has("dir") or is_nan(self_yaw_rad):
 		return NAN
-	var aim_deg := float(int(ev["dir"])) * 360.0 / 256.0
-	var shooter_deg := aim_deg + 180.0
-	return wrapf(deg_to_rad(shooter_deg) - self_yaw_rad, -PI, PI)
+	var aim_rad := float(int(ev["dir"])) * TAU / 256.0
+	return wrapf(self_yaw_rad - aim_rad, -PI, PI)
 
 # {
 #   "責務": { "_self_yaw_rad": "source の get_self_state から自分の向きをラジアンで読む" },

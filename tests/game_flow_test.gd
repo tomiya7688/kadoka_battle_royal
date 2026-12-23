@@ -223,3 +223,61 @@ func test_show_result_reaches_result_view() -> void:
 	check(flow._result_view.visible, "結果段階で結果画面が表示される")
 	check(int(flow._result_view._result.get("kills", -1)) == 2, "結果画面に撃破数が渡る")
 	flow.free()
+
+# {
+#   "責務": { "test_online_end_shows_result": "online で自分の脱落、または結果の match イベントを受けると結果段階に入ることを検査する" },
+#   "処理": [
+#     "player_id が 3 の最小の source を online として登録し、イベントが無ければ結果にならないことを検査する",
+#     "他人の脱落では結果にならず、自分の脱落で結果になることを検査する",
+#     "勝者が自分の match イベントで結果になり、勝利になることを検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "段階や勝敗が期待と違う時に記録される" }
+# }
+func test_online_end_shows_result() -> void:
+	var src_script := GDScript.new()
+	src_script.source_code = "extends RefCounted\nfunc get_self_state() -> Dictionary:\n\treturn {\"player_id\": 3, \"alive_count\": 5}\n"
+	src_script.reload()
+	var flow = FLOW_SCRIPT.new()
+	flow.set_source(src_script.new(), "online")
+	flow.start_match()
+	flow._check_match_end()
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_DESCENT, "イベントが無ければ結果にならない")
+	flow.dispatch_event({"type": "eliminated", "victim": 0, "killer": -1})
+	flow._check_match_end()
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_DESCENT, "他人の脱落では結果にならない")
+	flow.dispatch_event({"type": "eliminated", "victim": 3, "killer": -1})
+	flow._check_match_end()
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_RESULT, "online の自分の脱落で結果になる")
+	flow.free()
+
+	flow = FLOW_SCRIPT.new()
+	flow.set_source(src_script.new(), "online")
+	flow.start_match()
+	flow.dispatch_event({"type": "match", "phase": 2, "winner": 3})
+	flow._check_match_end()
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_RESULT, "online の勝利で結果になる")
+	check(bool(flow._build_result()["self_won"]), "勝者が自分なら勝利になる")
+	flow.free()
+
+# {
+#   "責務": { "test_initial_loot_is_shown": "offline の試合開始で拾得物の箱が出ることを検査する" },
+#   "処理": ["BrWorld を offline で始め、start_match の後の箱の数が loot_spots の件数と一致し 0 より大きいことを検査する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "箱の数が期待と違う時に記録される" }
+# }
+func test_initial_loot_is_shown() -> void:
+	if not ClassDB.class_exists("BrWorld"):
+		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
+		return
+	var world = ClassDB.instantiate("BrWorld")
+	world.call("start_offline", 12345)
+	var flow = FLOW_SCRIPT.new()
+	flow.build_views()
+	flow.set_source(world, "offline")
+	flow.start_match()
+	var count: int = world.call("loot_spots").size()
+	check(count > 0 and flow._loot_view._boxes.size() == count, "初期の拾得物が全て箱になる")
+	flow.free()

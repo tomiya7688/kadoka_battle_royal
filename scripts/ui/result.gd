@@ -13,7 +13,7 @@
 #   "処理": [
 #     "_ready で部品を組み立て、受け取り済みの結果があれば表示する",
 #     "show_result で結果を受け取り、表示を更新する",
-#     "再戦・終了のボタンで rematch_requested・quit_requested を発火する"
+#     "終了のボタンで quit_requested を発火する（再戦のボタンは未接続のため無効）"
 #   ],
 #   "補足": [
 #     "結果辞書のキー: self_won（自分が勝ったか）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
@@ -79,7 +79,7 @@ func show_result(result: Dictionary) -> void:
 
 # {
 #   "責務": { "_build_ui": "結果画面の見た目（表示欄と再戦・終了ボタン）を組み立てる" },
-#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "再戦・終了ボタンを置く"],
+#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "無効の再戦ボタン（未接続）と終了ボタンを置く"],
 #   "引数": {},
 #   "戻り値": [],
 #   "副作用": { "子ノード": "部品を追加し、_built を真にする" }
@@ -121,7 +121,9 @@ func _build_ui() -> void:
 	buttons.add_theme_constant_override("separation", 12)
 	box.add_child(buttons)
 	var rematch_button := Button.new()
-	rematch_button.text = "再戦"
+	# 再戦の接続（試合の作り直し）が無いため、押せないようにして未接続と示す
+	rematch_button.text = "再戦（未接続）"
+	rematch_button.disabled = true
 	rematch_button.pressed.connect(_on_rematch_pressed)
 	buttons.add_child(rematch_button)
 	var quit_button := Button.new()
