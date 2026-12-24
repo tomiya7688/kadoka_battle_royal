@@ -7,7 +7,7 @@
 #     "_survived_label": "生存時間の表示欄",
 #     "_damage_label": "与ダメージの表示欄",
 #     "_winner_label": "勝者の表示欄（自分・他・不明のいずれかを出す）",
-#     "_outcome_label": "勝利・敗北・不明（-）を大きく出す表示欄",
+#     "_outcome_label": "勝利・脱落・不明（-）を大きく出す表示欄",
 #     "_built": "部品を組み立て済みかどうか"
 #   },
 #   "処理": [
@@ -17,7 +17,7 @@
 #   ],
 #   "補足": [
 #     "結果辞書のキー: self_won（自分が勝ったか）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
-#     "勝敗は self_won を優先する（true は勝利、false は敗北）。self_won が無い時は winner_id で判断し、それも無ければ不明（-）",
+#     "勝敗は self_won を優先する（true は勝利、false は脱落）。self_won が無い時は winner_id で判断し、それも無ければ不明（-）",
 #     "勝者 ID の未確定は null と -1 のどちらも「不明」（net_client は勝者なしを -1 で渡すため）",
 #     "game_flow からの呼び出しは後の統合で行う（今は受け取って表示するだけ）"
 #   ]
@@ -41,7 +41,7 @@ var _survived_label: Label = null
 var _damage_label: Label = null
 # 勝者の表示欄
 var _winner_label: Label = null
-# 勝利・敗北・不明（-）を大きく出す表示欄
+# 勝利・脱落・不明（-）を大きく出す表示欄
 var _outcome_label: Label = null
 # 部品を組み立て済みかどうか
 var _built: bool = false
@@ -98,7 +98,7 @@ func _build_ui() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 
-	# 勝利・敗北の大表示
+	# 勝利・脱落の大表示
 	_outcome_label = Label.new()
 	_outcome_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_outcome_label.add_theme_font_size_override("font_size", 48)
@@ -153,23 +153,23 @@ func _refresh() -> void:
 	_winner_label.text = "勝者: %s" % winner_name(winner)
 
 # {
-#   "責務": { "outcome_text": "結果辞書から勝利・敗北・不明（-）の表示文字を作る（純粋計算）" },
+#   "責務": { "outcome_text": "結果辞書から勝利・脱落・不明（-）の表示文字を作る（純粋計算）" },
 #   "処理": [
-#     "self_won の鍵があれば、true なら「勝利」、false なら「敗北」にする",
+#     "self_won の鍵があれば、true なら「勝利」、false なら「脱落」にする",
 #     "self_won の鍵が無ければ winner_id を見る。null または負の値（-1）は不明として「-」にする",
-#     "winner_id が自分の ID なら「勝利」、他の ID なら「敗北」にする"
+#     "winner_id が自分の ID なら「勝利」、他の ID なら「脱落」にする"
 #   ],
 #   "引数": { "result": "結果辞書（self_won・winner_id を見る）" },
-#   "戻り値": { "text": "勝利・敗北・- のいずれか" },
+#   "戻り値": { "text": "勝利・脱落・- のいずれか" },
 #   "副作用": {}
 # }
 static func outcome_text(result: Dictionary) -> String:
 	if result.has("self_won"):
-		return "勝利" if bool(result["self_won"]) else "敗北"
+		return "勝利" if bool(result["self_won"]) else "脱落"
 	var winner = result.get("winner_id", null)
 	if winner == null or int(winner) < 0:
 		return "-"
-	return "勝利" if int(winner) == SELF_ID else "敗北"
+	return "勝利" if int(winner) == SELF_ID else "脱落"
 
 # {
 #   "責務": { "winner_name": "勝者 ID から勝者欄に出す名前を作る（純粋計算）" },
@@ -184,8 +184,8 @@ static func winner_name(winner: Variant) -> String:
 	return "自分" if int(winner) == SELF_ID else "他のプレイヤー"
 
 # {
-#   "責務": { "rank_text": "順位と参加人数から「N/総数 位」の表示文字を作る（純粋計算）" },
-#   "処理": ["順位が無い（0 以下）時は「順位: -」にする", "参加人数が 0 以下の時は「順位: N 位」にする", "それ以外は「順位: N/総数 位」にする"],
+#   "責務": { "rank_text": "順位と参加人数から「N位/総数」の表示文字を作る（純粋計算）" },
+#   "処理": ["順位が無い（0 以下）時は「順位: -」にする", "参加人数が 0 以下の時は「順位: N位」にする", "それ以外は「順位: N位/総数」にする（設計書 9 節の形式）"],
 #   "引数": {
 #     "rank": "順位。0 以下は未接続とみなす",
 #     "total": "参加人数。0 以下は不明とみなす"
@@ -199,8 +199,8 @@ static func rank_text(rank: Variant, total: Variant) -> String:
 		return "順位: -"
 	var t := int(total)
 	if t <= 0:
-		return "順位: %d 位" % r
-	return "順位: %d/%d 位" % [r, t]
+		return "順位: %d位" % r
+	return "順位: %d位/%d" % [r, t]
 
 # {
 #   "責務": { "format_time": "秒数を m:ss の文字列にする（純粋計算）" },

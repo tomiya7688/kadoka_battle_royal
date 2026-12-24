@@ -162,7 +162,7 @@ func test_hit_marker_state() -> void:
 #   "責務": { "test_kill_feed_text":"撃破の表示文字列が撃破者の有無と順位に応じて組み立てられることを検査する" },
 #   "処理": [
 #     "撃破者がいる時は「P撃破者 → P被撃破者 撃破」になることを検査する",
-#     "外部要因（撃破者 -1）の時は脱落の文型になることを検査する",
+#     "外部要因（撃破者 -1 または 255）の時は脱落の文型になることを検査する",
 #     "順位が分かる時は末尾に順位が付くことを検査する"
 #   ],
 #   "引数": {},
@@ -172,6 +172,7 @@ func test_hit_marker_state() -> void:
 func test_kill_feed_text() -> void:
 	check(HUD_SCRIPT.kill_feed_text(3, 1, -1) == "P1 → P3 撃破", "撃破者がいる時の文字列")
 	check(HUD_SCRIPT.kill_feed_text(3, -1, -1) == "P3 脱落（外部要因）", "外部要因の時の文字列")
+	check(HUD_SCRIPT.kill_feed_text(3, 255, -1) == "P3 脱落（外部要因）", "撃破者なし（255）の時も外部要因の文字列")
 	check(HUD_SCRIPT.kill_feed_text(3, 1, 4) == "P1 → P3 撃破  4位", "順位が付く時の文字列")
 
 # {

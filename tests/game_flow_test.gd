@@ -182,9 +182,9 @@ func test_placement_from_match_result() -> void:
 # {
 #   "責務": { "test_result_labels_follow_spec": "結果画面の勝利・順位の表示文字が設計どおりになることを検査する" },
 #   "処理": [
-#     "self_won が true なら勝利、false なら敗北になることを検査する",
-#     "self_won が無く、勝者 ID が自分（0）なら勝利、他なら敗北、null と -1 なら不明（-）になることを検査する",
-#     "順位と参加人数があれば「順位: N/総数 位」、参加人数が無ければ「順位: N 位」、順位が無ければ「順位: -」になることを検査する"
+#     "self_won が true なら勝利、false なら脱落になることを検査する",
+#     "self_won が無く、勝者 ID が自分（0）なら勝利、他なら脱落、null と -1 なら不明（-）になることを検査する",
+#     "順位と参加人数があれば「順位: N位/総数」、参加人数が無ければ「順位: N位」、順位が無ければ「順位: -」になることを検査する"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
@@ -193,14 +193,14 @@ func test_placement_from_match_result() -> void:
 func test_result_labels_follow_spec() -> void:
 	var result_script = load("res://scripts/ui/result.gd")
 	check(result_script.outcome_text({"self_won": true}) == "勝利", "self_won が true なら勝利と表示する")
-	check(result_script.outcome_text({"self_won": false}) == "敗北", "self_won が false なら敗北と表示する")
+	check(result_script.outcome_text({"self_won": false}) == "脱落", "self_won が false なら脱落と表示する")
 	check(result_script.outcome_text({"winner_id": 0}) == "勝利", "self_won が無く勝者が自分（0）なら勝利と表示する")
-	check(result_script.outcome_text({"winner_id": 1}) == "敗北", "self_won が無く勝者が他（1）なら敗北と表示する")
+	check(result_script.outcome_text({"winner_id": 1}) == "脱落", "self_won が無く勝者が他（1）なら脱落と表示する")
 	check(result_script.outcome_text({"winner_id": null}) == "-", "勝者が null なら不明（-）と表示する")
 	check(result_script.outcome_text({"winner_id": -1}) == "-", "勝者が -1 なら不明（-）と表示する")
 	check(result_script.outcome_text({}) == "-", "勝敗のキーも勝者も無ければ不明（-）と表示する")
-	check(result_script.rank_text(7, 20) == "順位: 7/20 位", "順位と参加人数があれば N/総数 位と表示する")
-	check(result_script.rank_text(7, 0) == "順位: 7 位", "参加人数が無ければ N 位と表示する")
+	check(result_script.rank_text(7, 20) == "順位: 7位/20", "順位と参加人数があれば N位/総数と表示する")
+	check(result_script.rank_text(7, 0) == "順位: 7位", "参加人数が無ければ N位と表示する")
 	check(result_script.rank_text(0, 20) == "順位: -", "順位が無ければ順位は未接続（-）と表示する")
 
 # {

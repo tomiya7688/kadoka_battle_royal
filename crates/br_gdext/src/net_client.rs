@@ -1221,6 +1221,21 @@ impl BrNetClient {
 
     /*
     {
+      "責務": { "tick": "最新のスナップショットのサーバー tick を返す（試合の経過秒の換算に使う）" },
+      "戻り値": { "tick": "最新スナップショットの server_tick。スナップショットが無ければ 0" },
+      "補足": ["BrWorld の tick と同じ意味（試合の tick）を返す。GameFlow が 60Hz で割って経過秒にする"]
+    }
+    */
+    /// 最新のスナップショットのサーバー tick を返す。無ければ 0。
+    #[func]
+    fn tick(&self) -> i64 {
+        self.buffer
+            .latest()
+            .map_or(0, |t| i64::from(t.snapshot.server_tick))
+    }
+
+    /*
+    {
       "責務": { "get_others": "補間した他の参加者の状態を辞書の配列で返す" },
       "戻り値": { "others": "キーは id・position（Vector3）・hp・yaw（度。画面の向き）" },
       "補足": ["描画時刻は now − 100ms。パケットが途切れた時は 250ms まで外挿する（sample_others に従う）"]

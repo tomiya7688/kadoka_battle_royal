@@ -120,12 +120,20 @@ func set_source(source: Object, mode: String) -> void:
 
 # {
 #   "責務": { "start_match": "試合を降下の段階から始める" },
-#   "処理": ["前の試合の online の終了の記録を消す", "参加人数を get_self_state の alive_count から控える（読めなければ 0）", "初期の拾得物を表示する", "降下の段階へ進める", "段階変更を通知する"],
+#   "処理": ["前の試合の集計と終了の記録（撃破・与ダメ・脱落・順位・tick の蓄積・online の終了）を初期値に戻す", "参加人数を get_self_state の alive_count から控える（読めなければ 0）", "初期の拾得物を表示する", "降下の段階へ進める", "段階変更を通知する"],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "_online_over・_match_winner": "初期値に戻す", "_entrants": "参加人数を控える", "LootView": "拾得物の箱を作る", "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
+#   "副作用": { "_tick_acc": "0 に戻す", "_kills・_damage_dealt": "0 に戻す", "_self_out_s・_self_rank": "-1 に戻す", "_online_over・_match_winner": "初期値に戻す", "_entrants": "参加人数を控える", "LootView": "拾得物の箱を作る", "_phase": "PHASE_DESCENT に変わる", "phase_changed": "シグナルを発火する" }
 # }
 func start_match() -> void:
+	# 前の試合の撃破数と与ダメージを消す
+	_kills = 0
+	_damage_dealt = 0.0
+	# 前の試合の脱落時刻と順位を消す（未脱落の -1 に戻す）
+	_self_out_s = -1.0
+	_self_rank = -1
+	# 前の試合の tick の蓄積を消す
+	_tick_acc = 0.0
 	# 前の試合の終了の記録を消す
 	_online_over = false
 	_match_winner = -1

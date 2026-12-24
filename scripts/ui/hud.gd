@@ -162,20 +162,22 @@ func show_hit_center() -> void:
 # {
 #   "責務": { "kill_feed_text": "撃破の表示文字列を組み立てる（純粋な計算）" },
 #   "処理": [
-#     "killer が 0 以上なら「P撃破者 → P被撃破者 撃破」、負なら「P被撃破者 脱落（外部要因）」にする",
+#     "killer が 0 以上で 255 でなければ「P撃破者 → P被撃破者 撃破」、それ以外（-1 または 255 の撃破者なし）なら「P被撃破者 脱落（外部要因）」にする",
 #     "placement が 1 以上なら末尾に「  N位」を付ける"
 #   ],
 #   "引数": {
 #     "victim": "脱落した者の ID",
-#     "killer": "撃破者の ID（外部要因なら -1）",
+#     "killer": "撃破者の ID。撃破者なしは -1 または 255（サーバーの NO_KILLER）",
 #     "placement": "順位（不明なら -1）"
 #   },
 #   "戻り値": { "text": "表示する 1 行の文字列" },
 #   "副作用": {}
 # }
 static func kill_feed_text(victim: int, killer: int, placement: int) -> String:
+	# 撃破者がいるか（255 はサーバーの撃破者なしの値）
+	var has_killer := killer >= 0 and killer != 255
 	# 撃破者の有無で文型を変える
-	var text := "P%d → P%d 撃破" % [killer, victim] if killer >= 0 else "P%d 脱落（外部要因）" % victim
+	var text := "P%d → P%d 撃破" % [killer, victim] if has_killer else "P%d 脱落（外部要因）" % victim
 	if placement >= 1:
 		text += "  %d位" % placement
 	return text
