@@ -16,7 +16,7 @@
 #     "alive_count": "生存者数",
 #     "storm_stage": "現在のストーム段階（1〜6）",
 #     "storm_next_sec": "次の縮小までの残り秒",
-#     "_hits": "被弾マーカーの一覧（角度と残り秒）"
+#     "_hits": "被弾マーカーの一覧（角度と残り秒。角度が NAN なら方向なしで、画面の縁の赤い枠を描く）"
 #   },
 #   "補足": [
 #     "角度は自分の向きを 0 とし、時計回りが正（0 = 前方、PI/2 = 右）",
@@ -26,12 +26,18 @@
 # }
 extends Control
 
-# 被弾マーカーの表示秒数
-const HIT_MARKER_SECONDS := 1.0
+# 被弾マーカーの表示秒数（設計書 game-design.md の 0.8s に合わせる）
+const HIT_MARKER_SECONDS := 0.8
+# 方向が分からない被弾を出す時の、画面の縁の太さ（px）
+const HIT_EDGE_PX := 24.0
 # 画面端からマーカーまでの余白（px）
 const EDGE_MARGIN := 48.0
 # マーカーの大きさ（px）
 const MARKER_SIZE := 14.0
+# 撃破表示の表示秒数
+const KILL_FEED_SECONDS := 4.0
+# 撃破表示の同時表示件数（古いものから消す）
+const KILL_FEED_MAX := 3
 
 # 現在の HP
 var hp := 0
@@ -55,6 +61,8 @@ var storm_stage := 0
 var storm_next_sec := 0.0
 # 被弾マーカーの一覧。要素は {"angle": 角度, "left": 残り秒}
 var _hits: Array[Dictionary] = []
+# 撃破表示の一覧。要素は {"text": 表示文字列, "left": 残り秒}
+var _feed: Array[Dictionary] = []
 
 # {
 #   "責務": { "apply_state": "自分の状態の辞書から表示値を更新する" },
@@ -139,24 +147,111 @@ func show_hit_from(angle: float) -> void:
 		queue_redraw()
 
 # {
-#   "責務": { "_process": "被弾マーカーの残り秒を減らし、表示中は毎フレーム描き直す" },
+#   "責務": { "show_hit_center": "方向が分からない被弾を、画面の縁の赤い枠として出す" },
+#   "処理": ["角度に NAN を入れたマーカーを一覧に追加する（描画時に縁の枠として描く）", "再描画を予約する"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "_hits": "方向なしのマーカーを1件追加する" },
+#   "補足": ["自分の yaw が取れない時や、被弾イベントに dir が無い時に使う"]
+# }
+func show_hit_center() -> void:
+	_hits.append({"angle": NAN, "left": HIT_MARKER_SECONDS})
+	if is_inside_tree():
+		queue_redraw()
+
+# {
+#   "責務": { "kill_feed_text": "撃破の表示文字列を組み立てる（純粋な計算）" },
 #   "処理": [
-#     "各マーカーの残り秒を減らす",
-#     "残り秒が 0 以下のマーカーを消す",
-#     "マーカーが残っていれば再描画する"
+#     "killer が 0 以上で 255 でなければ「P撃破者 → P被撃破者 撃破」、それ以外（-1 または 255 の撃破者なし）なら「P被撃破者 脱落（外部要因）」にする",
+#     "placement が 1 以上なら末尾に「  N位」を付ける"
+#   ],
+#   "引数": {
+#     "victim": "脱落した者の ID",
+#     "killer": "撃破者の ID。撃破者なしは -1 または 255（サーバーの NO_KILLER）",
+#     "placement": "順位（不明なら -1）"
+#   },
+#   "戻り値": { "text": "表示する 1 行の文字列" },
+#   "副作用": {}
+# }
+static func kill_feed_text(victim: int, killer: int, placement: int) -> String:
+	# 撃破者がいるか（255 はサーバーの撃破者なしの値）
+	var has_killer := killer >= 0 and killer != 255
+	# 撃破者の有無で文型を変える
+	var text := "P%d → P%d 撃破" % [killer, victim] if has_killer else "P%d 脱落（外部要因）" % victim
+	if placement >= 1:
+		text += "  %d位" % placement
+	return text
+
+# {
+#   "責務": { "show_kill": "撃破の表示を一覧に追加する" },
+#   "処理": [
+#     "kill_feed_text で文字列を作り、残り秒を付けて一覧の末尾に足す",
+#     "件数が KILL_FEED_MAX を超えたら古い順に消す",
+#     "再描画を予約する"
+#   ],
+#   "引数": {
+#     "victim": "脱落した者の ID",
+#     "killer": "撃破者の ID（外部要因なら -1）",
+#     "placement": "順位（不明なら -1）"
+#   },
+#   "戻り値": [],
+#   "副作用": { "_feed": "表示を1件追加し、超えた分の古いものを削除する" }
+# }
+func show_kill(victim: int, killer: int, placement: int = -1) -> void:
+	_feed.append({"text": kill_feed_text(victim, killer, placement), "left": KILL_FEED_SECONDS})
+	# 古い表示から消して上限に収める
+	while _feed.size() > KILL_FEED_MAX:
+		_feed.pop_front()
+	if is_inside_tree():
+		queue_redraw()
+
+# {
+#   "責務": { "apply_event": "試合のイベント1件を HUD に反映し、自分が被弾したかを返す" },
+#   "処理": [
+#     "eliminated なら撃破の表示を出す（キーは victim・killer。順位は未接続のため渡さず、表示は空）",
+#     "hit なら target が my_id と一致するかを返す（角度は呼び出し側が求めて show_hit_from に渡す）",
+#     "それ以外（picked など）は何もしない"
+#   ],
+#   "引数": {
+#     "ev": "World の take_events が返した辞書（type を持つ）",
+#     "my_id": "自分のプレイヤー ID"
+#   },
+#   "戻り値": { "hit_on_me": "自分への被弾なら真" },
+#   "副作用": { "_feed": "撃破なら表示を1件追加する" },
+#   "補足": ["被弾の角度は撃った者の位置が必要なため、この関数では求めない", "撃破者が無い時の killer は -1（255 からの変換はブリッジ側で行う）"]
+# }
+func apply_event(ev: Dictionary, my_id: int) -> bool:
+	match String(ev.get("type", "")):
+		"eliminated":
+			# 順位は未接続（後続）のため placement は渡さない。-1 のままなら順位の表示は付かない
+			show_kill(int(ev.get("victim", -1)), int(ev.get("killer", -1)))
+		"hit":
+			return int(ev.get("target", -1)) == my_id
+	return false
+
+# {
+#   "責務": { "_process": "被弾マーカーと撃破表示の残り秒を減らし、表示中は毎フレーム描き直す" },
+#   "処理": [
+#     "各マーカーと撃破表示の残り秒を減らす",
+#     "残り秒が 0 以下のものを消す",
+#     "残っていれば再描画する"
 #   ],
 #   "引数": { "delta": "前フレームからの経過秒" },
 #   "戻り値": [],
-#   "副作用": { "_hits": "期限切れのマーカーを削除する" }
+#   "副作用": { "_hits": "期限切れのマーカーを削除する", "_feed": "期限切れの撃破表示を削除する" }
 # }
 func _process(delta: float) -> void:
-	if _hits.is_empty():
+	if _hits.is_empty() and _feed.is_empty():
 		return
 	# 後ろから消すと添字がずれないので逆順に回す
 	for i in range(_hits.size() - 1, -1, -1):
 		_hits[i]["left"] = float(_hits[i]["left"]) - delta
 		if float(_hits[i]["left"]) <= 0.0:
 			_hits.remove_at(i)
+	for i in range(_feed.size() - 1, -1, -1):
+		_feed[i]["left"] = float(_feed[i]["left"]) - delta
+		if float(_feed[i]["left"]) <= 0.0:
+			_feed.remove_at(i)
 	if is_inside_tree():
 		queue_redraw()
 
@@ -166,6 +261,7 @@ func _process(delta: float) -> void:
 #     "左下に HP と防具のバーを描く",
 #     "右下に武器名と弾（弾倉/予備）を描く",
 #     "右上に生存者数を描く",
+#     "生存者数の下に撃破表示を新しい順に描く（残り秒に応じて透明にする）",
 #     "上中央にストーム段階と次の縮小までの時間を描く",
 #     "被弾マーカーを画面端に描く"
 #   ],
@@ -193,16 +289,29 @@ func _draw() -> void:
 	# 右上: 生存者数
 	draw_string(font, Vector2(w - 240, 36), "生存 %d 人" % alive_count, HORIZONTAL_ALIGNMENT_RIGHT, 216, 22, Color.WHITE)
 
+	# 生存者数の下: 撃破表示（新しいものを上に、残り秒で透明にする）
+	for i in range(_feed.size()):
+		var entry := _feed[_feed.size() - 1 - i]
+		var feed_alpha := clampf(float(entry["left"]) / KILL_FEED_SECONDS, 0.0, 1.0)
+		draw_string(font, Vector2(w - 480, 68 + i * 24), str(entry["text"]), HORIZONTAL_ALIGNMENT_RIGHT, 456, 18, Color(1, 1, 1, feed_alpha))
+
 	# 上中央: ストーム段階と次の縮小まで
 	draw_string(font, Vector2(w * 0.5 - 200, 36), "ストーム %d段階  次の縮小まで %s" % [storm_stage, format_storm_seconds(storm_next_sec)], HORIZONTAL_ALIGNMENT_CENTER, 400, 20, Color(1, 0.9, 0.4))
 
-	# 被弾方向マーカー: 画面端に三角形を描く
+	# 被弾マーカー: 方向があれば画面端に三角形、方向が無ければ画面の縁に赤い枠を描く
 	for hit in _hits:
 		var angle := float(hit["angle"])
-		var pos := edge_position(angle, size, EDGE_MARGIN)
-		var dir := Vector2(sin(angle), -cos(angle))
 		# 残り秒に応じて透明度を下げる
 		var alpha := clampf(float(hit["left"]) / HIT_MARKER_SECONDS, 0.0, 1.0)
+		if is_nan(angle):
+			var frame := Color(1, 0.2, 0.2, alpha * 0.6)
+			draw_rect(Rect2(0, 0, w, HIT_EDGE_PX), frame)
+			draw_rect(Rect2(0, h - HIT_EDGE_PX, w, HIT_EDGE_PX), frame)
+			draw_rect(Rect2(0, 0, HIT_EDGE_PX, h), frame)
+			draw_rect(Rect2(w - HIT_EDGE_PX, 0, HIT_EDGE_PX, h), frame)
+			continue
+		var pos := edge_position(angle, size, EDGE_MARGIN)
+		var dir := Vector2(sin(angle), -cos(angle))
 		var side := Vector2(-dir.y, dir.x)
 		var points := PackedVector2Array([
 			pos + dir * MARKER_SIZE,

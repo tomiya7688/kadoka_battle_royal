@@ -734,6 +734,19 @@ impl World {
 
     /*
     {
+      "責務": { "rank_of": "指定した ID の確定した順位を返す（読み出し専用）" },
+      "引数": { "player": "順位を知りたいプレイヤーの ID" },
+      "戻り値": { "rank": "確定している順位（1 が優勝）。未確定なら None" },
+      "副作用": { "なし": "状態は変えない（MatchState::rank_of を読むだけ）" }
+    }
+    */
+    /// 指定した ID の確定した順位を返す（未確定なら None）。
+    pub fn rank_of(&self, player: u32) -> Option<u32> {
+        self.matching.rank_of(player)
+    }
+
+    /*
+    {
       "責務": { "self_view": "指定した ID の自分の状態を返す（読み出し専用）" },
       "引数": { "viewer": "プレイヤーID" },
       "戻り値": { "view": "自分の状態。その ID の参加者が無ければ None" },
@@ -2161,6 +2174,32 @@ mod readout_tests {
             "切断後はボット判断をしない"
         );
         assert!(!w.players[1].alive);
+    }
+
+    /*
+    {
+      "責務": { "rank_of_follows_elimination_order": "脱落の順と確定順位（rank_of）の対応を確かめる" },
+      "処理": [
+        "探索中に 1 人、続けて 1 人を切断で脱落させる",
+        "先に脱落した者は 3 位、後に脱落した者は 2 位、残った者（優勝）は 1 位になることを見る",
+        "参加していない ID は未確定（None）になることを見る"
+      ]
+    }
+    */
+    #[test]
+    fn rank_of_follows_elimination_order() {
+        let mut w = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        w.matching
+            .transition(MatchPhase::Exploring)
+            .expect("降下から探索へ");
+        assert_eq!(w.rank_of(1), None, "脱落前は未確定");
+        assert!(w.remove_player(1));
+        assert_eq!(w.rank_of(1), Some(3), "最初の脱落は 3 位（3 人中）");
+        assert_eq!(w.rank_of(0), None, "生存者は未確定");
+        assert!(w.remove_player(2));
+        assert_eq!(w.rank_of(2), Some(2), "次の脱落は 2 位");
+        assert_eq!(w.rank_of(0), Some(1), "最後に残った者は優勝の 1 位");
+        assert_eq!(w.rank_of(9), None, "参加していない ID は未確定");
     }
 
     /*

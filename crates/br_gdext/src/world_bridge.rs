@@ -8,6 +8,7 @@ use godot::prelude::*;
 
 use br_core::loot::PICKUP_RANGE_M;
 use br_core::map::ISLAND_HALF;
+use br_core::protocol::quantize_yaw8;
 use br_core::weapons;
 use br_core::world::{PlayerInput, SelfView, StormInfo, World, WorldEvent};
 
@@ -15,6 +16,30 @@ use br_core::world::{PlayerInput, SelfView, StormInfo, World, WorldEvent};
 const SELF_ID: u32 = 0;
 /// 試合の参加者数（自分 1 人とボット 19 体）。
 const PLAYER_COUNT: u32 = 20;
+
+/*
+{
+  "責務": { "flip_yaw_rad": "画面の向き（Godot の rotation.y）と br_core の向きを相互に変換する" },
+  "処理": ["180 度回して -PI 以上 PI 未満に折り返す。2回かけると元に戻るので両方向に使う"],
+  "引数": { "yaw": "どちらかの系の向き（ラジアン）" },
+  "戻り値": { "yaw": "もう一方の系の向き（ラジアン）" },
+  "補足": ["画面の前方は (x,z)=(-sin, -cos)、br_core の移動・射撃の前方は (sin, cos) で、同じ値を渡すと逆向きになるため"]
+}
+*/
+pub fn flip_yaw_rad(yaw: f32) -> f32 {
+    yaw.rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+/*
+{
+  "責務": { "flip_yaw_deg": "flip_yaw_rad の度の版（オンラインの入力と状態に使う）" },
+  "引数": { "yaw": "どちらかの系の向き（度）" },
+  "戻り値": { "yaw": "もう一方の系の向き（度、-180 以上 180 未満）" }
+}
+*/
+pub fn flip_yaw_deg(yaw: f32) -> f32 {
+    yaw.rem_euclid(360.0) - 180.0
+}
 
 /*
 {
@@ -54,8 +79,8 @@ pub struct RawInput {
 {
   "責務": { "raw_to_player_input": "入力の生の値を br_core の PlayerInput に変換する" },
   "処理": [
-    "移動方向をそのまま move_dir に入れる",
-    "向きと上下を度からラジアンに直す",
+    "画面基準の移動（x=右、y=前）を、画面の向き yaw でワールドの x・z に回して move_dir に入れる（前=(-sin, -cos)、右=(cos, -sin)）",
+    "向きは flip_yaw_rad で br_core の向きに直し、上下は度からラジアンに直す",
     "dash を sprint、heal を use_heal に対応させる",
     "PlayerInput に無い入力（ads・reload・weapon_slot・wheel）は無視する",
     "拾得（interact）は World の拾得物を見る段階が必要なため、ここでは pickup を None のままにする"
@@ -66,14 +91,17 @@ pub struct RawInput {
 }
 */
 pub fn raw_to_player_input(id: u32, raw: RawInput) -> PlayerInput {
+    let screen_yaw = raw.yaw_deg.to_radians();
+    let (sin_y, cos_y) = screen_yaw.sin_cos();
+    let [side, fwd] = raw.move_dir;
     PlayerInput {
         id,
-        move_dir: raw.move_dir,
+        move_dir: [side * cos_y - fwd * sin_y, -side * sin_y - fwd * cos_y],
         sprint: raw.dash,
         jump: raw.jump,
         crouch: raw.crouch,
         open_chute: false,
-        aim_yaw: raw.yaw_deg.to_radians(),
+        aim_yaw: flip_yaw_rad(screen_yaw),
         aim_pitch: raw.pitch_deg.to_radians(),
         fire: raw.fire,
         use_heal: raw.heal,
@@ -193,6 +221,22 @@ impl BrWorld {
 
     /*
     {
+      "責務": { "get_self_rank": "自分の確定した順位を返す（Rust の placement と同じ値）" },
+      "戻り値": { "rank": "自分の順位（1 が優勝）。未確定、または試合が無い時は -1" },
+      "補足": ["脱落時に確定した順位と、優勝者の 1 位を返す。GDScript では推定しない"]
+    }
+    */
+    /// 自分の確定した順位を返す（未確定なら -1）。
+    #[func]
+    fn get_self_rank(&self) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.rank_of(SELF_ID))
+            .map_or(-1, i64::from)
+    }
+
+    /*
+    {
       "責務": { "get_others": "見えている他の参加者の状態を辞書の配列で返す" },
       "戻り値": { "others": "他者の辞書の配列。キーは id・position（Vector3）・hp。見えていない者は含まない" },
       "補足": ["視線は World の判定（壁・木・岩で遮られない距離内）に従う"]
@@ -219,7 +263,7 @@ impl BrWorld {
       "責務": { "take_events": "前回の呼び出し以降に起きたイベントを辞書の配列で取り出す" },
       "戻り値": { "events": "イベントの辞書の配列。type は hit・eliminated・picked のどれか" },
       "副作用": { "状態": "取り出したイベントは World から消える" },
-      "補足": ["hit は shooter・target・damage、eliminated は victim・killer（無ければ -1）、picked は player・item_id を持つ"]
+      "補足": ["hit は shooter・target・damage、eliminated は victim・killer（無ければ -1）、picked は player・item_id・pickup_id を持つ"]
     }
     */
     /// 前回以降のイベントを取り出す。
@@ -286,6 +330,7 @@ impl BrWorld {
 }
 */
 fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> VarDictionary {
+    let me_yaw = me.as_ref().map_or(0.0, |v| flip_yaw_rad(v.yaw));
     let m = me.unwrap_or_default();
     let s = storm.unwrap_or_default();
     let mut dict = VarDictionary::new();
@@ -306,7 +351,8 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
     dict.set("pos_x", f64::from(m.pos[0]));
     dict.set("pos_y", f64::from(m.pos[1]));
     dict.set("pos_z", f64::from(m.pos[2]));
-    dict.set("yaw", f64::from(m.yaw));
+    // yaw は画面の向き（player_input.gd と同じ系）に戻す。自分が無い時は 0
+    dict.set("yaw", f64::from(me_yaw));
     dict.set("pitch", f64::from(m.pitch));
     dict.set("storm_center_x", f64::from(s.center[0]));
     dict.set("storm_center_z", f64::from(s.center[1]));
@@ -321,11 +367,12 @@ fn self_dict(me: Option<SelfView>, storm: Option<StormInfo>, alive: usize) -> Va
 /*
 {
   "責務": { "event_dict": "WorldEvent を GDScript のイベント辞書に変える" },
-  "処理": ["種類ごとに type を付け、値を Godot の型にする", "撃破者が無い（ストームなど）場合の killer は -1"],
+  "処理": ["種類ごとに type を付け、値を Godot の型にする", "被弾の dir はラジアンから online と同じ 8bit の yaw に量子化する", "撃破者が無い（ストームなど）場合の killer は -1"],
   "引数": { "event": "イベント" },
   "戻り値": { "dict": "イベントの辞書" }
 }
 */
+/// WorldEvent を GDScript のイベント辞書に変える。
 fn event_dict(event: WorldEvent) -> VarDictionary {
     let mut dict = VarDictionary::new();
     match event {
@@ -333,12 +380,16 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
             shooter,
             target,
             damage,
+            dir,
             ..
         } => {
             dict.set("type", "hit");
             dict.set("shooter", i64::from(shooter));
             dict.set("target", i64::from(target));
             dict.set("damage", f64::from(damage));
+            // 射手から被弾者へ向かう向き（8bit の yaw）。0=+z、64=+x、128=-z、192=-x
+            let code = quantize_yaw8(dir.to_degrees());
+            dict.set("dir", i64::from(code));
         }
         WorldEvent::Eliminated { victim, killer, .. } => {
             dict.set("type", "eliminated");
@@ -346,11 +397,15 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
             dict.set("killer", killer.map_or(-1, i64::from));
         }
         WorldEvent::Picked {
-            player, item_id, ..
+            player,
+            item_id,
+            pickup_id,
+            ..
         } => {
             dict.set("type", "picked");
             dict.set("player", i64::from(player));
             dict.set("item_id", item_id);
+            dict.set("pickup_id", i64::from(pickup_id));
         }
     }
     dict
@@ -424,8 +479,9 @@ mod tests {
         };
         let cmd = raw_to_player_input(7, raw);
         assert_eq!(cmd.id, 7);
-        assert_eq!(cmd.move_dir, [0.5, -1.0]);
-        assert!((cmd.aim_yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // 画面の yaw 90 度は前方が -x、右が -z。右 0.5・後ろ 1.0 は (+1, -0.5)
+        assert!((cmd.move_dir[0] - 1.0).abs() < 1e-6 && (cmd.move_dir[1] + 0.5).abs() < 1e-6);
+        assert!((cmd.aim_yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert!((cmd.aim_pitch + std::f32::consts::FRAC_PI_4).abs() < 1e-6);
         assert!(cmd.sprint && cmd.jump && cmd.fire && cmd.use_heal);
         assert!(!cmd.crouch && !cmd.open_chute);
@@ -443,7 +499,8 @@ mod tests {
     fn default_raw_input_is_idle() {
         let cmd = raw_to_player_input(0, RawInput::default());
         assert_eq!(cmd.move_dir, [0.0, 0.0]);
-        assert_eq!(cmd.aim_yaw, 0.0);
+        // 画面の yaw 0（前方 -z）は br_core の yaw -PI
+        assert!((cmd.aim_yaw + std::f32::consts::PI).abs() < 1e-6);
         assert!(!cmd.sprint && !cmd.jump && !cmd.crouch && !cmd.fire && !cmd.use_heal);
     }
 }

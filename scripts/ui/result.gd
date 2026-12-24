@@ -6,16 +6,19 @@
 #     "_kills_label": "撃破数の表示欄",
 #     "_survived_label": "生存時間の表示欄",
 #     "_damage_label": "与ダメージの表示欄",
-#     "_winner_label": "勝者の表示欄",
+#     "_winner_label": "勝者の表示欄（自分・他・不明のいずれかを出す）",
+#     "_outcome_label": "勝利・脱落・不明（-）を大きく出す表示欄",
 #     "_built": "部品を組み立て済みかどうか"
 #   },
 #   "処理": [
 #     "_ready で部品を組み立て、受け取り済みの結果があれば表示する",
 #     "show_result で結果を受け取り、表示を更新する",
-#     "再戦・終了のボタンで rematch_requested・quit_requested を発火する"
+#     "終了のボタンで quit_requested を発火する（再戦のボタンは未接続のため無効）"
 #   ],
 #   "補足": [
-#     "結果辞書のキー: rank（順位）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
+#     "結果辞書のキー: self_won（自分が勝ったか）、eliminated（自分が脱落したか。無ければ脱落とみなす）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
+#     "勝敗は self_won を優先する（true は勝利、false は脱落）。self_won が無い時は winner_id で判断し、それも無ければ不明（-）",
+#     "勝者 ID の未確定は null と -1 のどちらも「不明」（net_client は勝者なしを -1 で渡すため）",
 #     "game_flow からの呼び出しは後の統合で行う（今は受け取って表示するだけ）"
 #   ]
 # }
@@ -38,8 +41,12 @@ var _survived_label: Label = null
 var _damage_label: Label = null
 # 勝者の表示欄
 var _winner_label: Label = null
+# 勝利・脱落・不明（-）を大きく出す表示欄
+var _outcome_label: Label = null
 # 部品を組み立て済みかどうか
 var _built: bool = false
+# 自分のプレイヤー ID（game_flow の SELF_ID と同じ 0）
+const SELF_ID := 0
 
 # {
 #   "責務": { "_ready": "結果画面の部品を組み立て、受け取り済みの結果を表示する" },
@@ -58,7 +65,7 @@ func _ready() -> void:
 #   "責務": { "show_result": "試合の結果を受け取り、画面に表示する" },
 #   "処理": ["結果を保持する", "部品があれば表示を更新する"],
 #   "引数": {
-#     "result": "キー rank・kills・survived_s・damage_dealt・winner_id を持つ辞書。無いキーは 0 または空として扱う"
+#     "result": "キー self_won・rank・total・kills・survived_s・damage_dealt・winner_id を持つ辞書。無いキーは 0 または空として扱う"
 #   },
 #   "戻り値": [],
 #   "副作用": { "_result": "受け取った結果を保持する", "表示欄": "部品があれば文字を更新する" }
@@ -72,7 +79,7 @@ func show_result(result: Dictionary) -> void:
 
 # {
 #   "責務": { "_build_ui": "結果画面の見た目（表示欄と再戦・終了ボタン）を組み立てる" },
-#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "再戦・終了ボタンを置く"],
+#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "無効の再戦ボタン（未接続）と終了ボタンを置く"],
 #   "引数": {},
 #   "戻り値": [],
 #   "副作用": { "子ノード": "部品を追加し、_built を真にする" }
@@ -91,6 +98,12 @@ func _build_ui() -> void:
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
 
+	# 勝利・脱落の大表示
+	_outcome_label = Label.new()
+	_outcome_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_outcome_label.add_theme_font_size_override("font_size", 48)
+	box.add_child(_outcome_label)
+
 	# 表示欄を順に作る
 	_rank_label = Label.new()
 	box.add_child(_rank_label)
@@ -108,7 +121,9 @@ func _build_ui() -> void:
 	buttons.add_theme_constant_override("separation", 12)
 	box.add_child(buttons)
 	var rematch_button := Button.new()
-	rematch_button.text = "再戦"
+	# 再戦の接続（試合の作り直し）が無いため、押せないようにして未接続と示す
+	rematch_button.text = "再戦（未接続）"
+	rematch_button.disabled = true
 	rematch_button.pressed.connect(_on_rematch_pressed)
 	buttons.add_child(rematch_button)
 	var quit_button := Button.new()
@@ -129,12 +144,68 @@ func _refresh() -> void:
 	# 部品がまだ無ければ何もしない
 	if not _built:
 		return
-	_rank_label.text = "順位: %d 位" % int(_result.get("rank", 0))
+	var winner = _result.get("winner_id", null)
+	_outcome_label.text = outcome_text(_result)
+	_rank_label.text = rank_text(_result.get("rank", 0), _result.get("total", 0))
 	_kills_label.text = "撃破数: %d" % int(_result.get("kills", 0))
 	_survived_label.text = "生存時間: %s" % format_time(float(_result.get("survived_s", 0.0)))
 	_damage_label.text = "与ダメージ: %d" % int(_result.get("damage_dealt", 0))
-	var winner = _result.get("winner_id", null)
-	_winner_label.text = "勝者: %s" % ("-" if winner == null else str(winner))
+	_winner_label.text = "勝者: %s" % winner_name(winner)
+
+# {
+#   "責務": { "outcome_text": "結果辞書から勝利・脱落・不明（-）の表示文字を作る（純粋計算）" },
+#   "処理": [
+#     "self_won の鍵があれば、true なら「勝利」にする",
+#     "self_won の鍵が無ければ winner_id を見る。自分の ID なら「勝利」にする。null や負の値（-1）は不明なので、そのまま次へ進む",
+#     "勝利でない時は、eliminated が false（自分が脱落していない）なら未確定の「-」にする。true または鍵が無い時は、勝者が不明でも「脱落」にする"
+#   ],
+#   "引数": { "result": "結果辞書（self_won・winner_id・eliminated を見る）" },
+#   "戻り値": { "text": "勝利・脱落・- のいずれか" },
+#   "副作用": {}
+# }
+static func outcome_text(result: Dictionary) -> String:
+	if result.has("self_won"):
+		if bool(result["self_won"]):
+			return "勝利"
+	else:
+		var winner = result.get("winner_id", null)
+		if winner != null and int(winner) == SELF_ID:
+			return "勝利"
+	# 負けの時は、自分が脱落していた時だけ「脱落」にする（脱落していなければ未確定）
+	if not bool(result.get("eliminated", true)):
+		return "-"
+	return "脱落"
+
+# {
+#   "責務": { "winner_name": "勝者 ID から勝者欄に出す名前を作る（純粋計算）" },
+#   "処理": ["不明（null・-1）は「-」にする", "自分の ID なら「自分」、他なら「他のプレイヤー」にする"],
+#   "引数": { "winner": "勝者 ID。null または -1 は不明" },
+#   "戻り値": { "name": "自分・他のプレイヤー・- のいずれか" },
+#   "副作用": {}
+# }
+static func winner_name(winner: Variant) -> String:
+	if winner == null or int(winner) < 0:
+		return "-"
+	return "自分" if int(winner) == SELF_ID else "他のプレイヤー"
+
+# {
+#   "責務": { "rank_text": "順位と参加人数から「N位/総数」の表示文字を作る（純粋計算）" },
+#   "処理": ["順位が無い（0 以下）時は「順位: -」にする", "参加人数が 0 以下の時は「順位: N位」にする", "それ以外は「順位: N位/総数」にする（設計書 9 節の形式）"],
+#   "引数": {
+#     "rank": "順位。0 以下は未接続とみなす",
+#     "total": "参加人数。0 以下は不明とみなす"
+#   },
+#   "戻り値": { "text": "表示する文字列" },
+#   "副作用": {}
+# }
+static func rank_text(rank: Variant, total: Variant) -> String:
+	var r := int(rank)
+	if r <= 0:
+		return "順位: -"
+	var t := int(total)
+	if t <= 0:
+		return "順位: %d位" % r
+	return "順位: %d位/%d" % [r, t]
 
 # {
 #   "責務": { "format_time": "秒数を m:ss の文字列にする（純粋計算）" },
