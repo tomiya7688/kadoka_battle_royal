@@ -9,7 +9,8 @@
 #     "_player_name": "--name= で渡された表示名。未指定なら DEFAULT_PLAYER_NAME",
 #     "_waiting_join": "online の接続と参加の完了を待っている間は真",
 #     "_join_sent": "参加要求を送った後は真",
-#     "_status_label": "接続の状況とエラーを画面に出す表示欄。最初に使う時に作る"
+#     "_status_label": "接続の状況とエラーを画面に出す表示欄。最初に使う時に作る",
+#     "_rematch_count": "オフラインの再戦を行った回数。新しい試合の seed を OFFLINE_SEED から1つずつずらすために使う"
 #   },
 #   "処理": [
 #     "起動引数を読む（--offline、--connect=、--token-file=、--name=、--server は無視して報告）。engine 側と -- の後ろの両方を読む",
@@ -56,6 +57,8 @@ var _waiting_join: bool = false
 var _join_sent: bool = false
 # 接続の状況とエラーの表示欄
 var _status_label: Label = null
+# オフラインの再戦を行った回数（新しい試合の seed をずらすために数える）
+var _rematch_count: int = 0
 
 # {
 #   "責務": { "_ready": "起動引数を解釈し、試合の画面を開始する" },
@@ -134,6 +137,8 @@ func _start_game() -> void:
 	if not _flow.has_method("set_source"):
 		print("ERROR: game.tscn のルートに game_flow.gd が付いていません")
 		return
+	# 結果画面の「再戦」を受け取れるよう接続する（受け手は _on_rematch_requested）
+	_flow.rematch_requested.connect(_on_rematch_requested)
 	# 出どころの種類に合わせて GameSource を作る（offline は BrWorld、online は BrNetClient）
 	_source = make_source(_mode)
 	_flow.set_source(_source, _mode)
@@ -145,21 +150,24 @@ func _start_game() -> void:
 	_flow.start_match()
 
 # {
-#   "責務": { "make_source": "出どころの種類から GameSource を作る" },
+#   "責務": { "make_source": "出どころの種類と seed から GameSource を作る" },
 #   "処理": [
-#     "offline なら BrWorld を作り、固定シードで試合を始める（start_offline）",
+#     "offline なら BrWorld を作り、seed を渡して試合を始める（start_offline）",
 #     "online なら BrNetClient を作る（接続は _connect_online で行う）",
 #     "それ以外、または拡張が読めなければ null を返す"
 #   ],
-#   "引数": { "mode": "offline または online" },
+#   "引数": {
+#     "mode": "offline または online",
+#     "seed_value": "offline の試合の seed。省略時は OFFLINE_SEED（online では使わない）"
+#   },
 #   "戻り値": { "source": "BrWorld・BrNetClient のいずれか。作れなければ null" },
 #   "副作用": { "状態": "offline では BrWorld の試合が作られる" },
 #   "補足": [
-#     "OFFLINE_SEED は既存テスト（bridge_test・offline_match_test）と同じ値。本番の seed 決定は未実装",
+#     "OFFLINE_SEED は既存テスト（bridge_test・offline_match_test）と同じ値。起動時の既定の seed",
 #     "BrWorld の step は GameFlow の advance_ticks が毎フレーム 60Hz の蓄積分だけ呼ぶ（offline のみ）"
 #   ]
 # }
-func make_source(mode: String) -> Object:
+func make_source(mode: String, seed_value: int = OFFLINE_SEED) -> Object:
 	if mode == "online":
 		return ClassDB.instantiate("BrNetClient") as Object
 	if mode == "offline":
@@ -167,9 +175,39 @@ func make_source(mode: String) -> Object:
 		if world == null:
 			print("ERROR: BrWorld を作れません（GDExtension の読み込みに失敗した可能性）")
 			return null
-		world.call("start_offline", OFFLINE_SEED)
+		world.call("start_offline", seed_value)
 		return world
 	return null
+
+# {
+#   "責務": { "_on_rematch_requested": "オフラインの結果画面で再戦が押された時、新しい seed の試合を作り直して降下から始める" },
+#   "処理": [
+#     "_mode が offline でなければ何もしない（オンラインの再戦は未対応）",
+#     "再戦の回数を1つ増やし、OFFLINE_SEED にその回数を足した seed を作る（毎回違う配置になる）",
+#     "make_source で新しい BrWorld を作り、_source に入れ替える",
+#     "_flow に新しい source を set_source で渡し直し、start_match で降下から始める"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "_source": "新しい BrWorld に入れ替わる", "_rematch_count": "1 増える", "_flow": "試合が初期化され降下の段階に戻る" },
+#   "エラー": { "作成失敗": "BrWorld を作れない時は表示し、試合を始めない" },
+#   "補足": ["結果画面は GameFlow の _set_phase が降下の段階への移行時に隠す"]
+# }
+func _on_rematch_requested() -> void:
+	# オンラインの再戦は今回は扱わない（ボタンも無効のまま）
+	if _mode != "offline" or _flow == null:
+		return
+	# 再戦の回数を増やし、起動時の seed からずらした新しい seed を作る
+	_rematch_count += 1
+	var seed_value := OFFLINE_SEED + _rematch_count
+	# 起動時と同じ手順で、新しい seed の BrWorld を作る
+	_source = make_source("offline", seed_value)
+	if _source == null:
+		print("ERROR: 再戦の試合を作れません")
+		return
+	# 新しい source を渡し直し、降下の段階から始める
+	_flow.set_source(_source, _mode)
+	_flow.start_match()
 
 # {
 #   "責務": { "_connect_online": "トークンを読み、BrNetClient で専用サーバーへの接続を始める" },

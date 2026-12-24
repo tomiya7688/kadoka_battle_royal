@@ -8,18 +8,21 @@
 #     "_damage_label": "与ダメージの表示欄",
 #     "_winner_label": "勝者の表示欄（自分・他・不明のいずれかを出す）",
 #     "_outcome_label": "勝利・脱落・不明（-）を大きく出す表示欄",
-#     "_built": "部品を組み立て済みかどうか"
+#     "_built": "部品を組み立て済みかどうか",
+#     "_rematch_button": "再戦のボタン（_build_ui で作る）",
+#     "_rematch_enabled": "再戦を押せるかどうか（既定は無効。offline の試合だけ真にする）"
 #   },
 #   "処理": [
 #     "_ready で部品を組み立て、受け取り済みの結果があれば表示する",
 #     "show_result で結果を受け取り、表示を更新する",
-#     "終了のボタンで quit_requested を発火する（再戦のボタンは未接続のため無効）"
+#     "再戦のボタンで rematch_requested を発火する（set_rematch_enabled で有効・無効を決める。既定は無効）",
+#     "終了のボタンで quit_requested を発火する"
 #   ],
 #   "補足": [
 #     "結果辞書のキー: self_won（自分が勝ったか）、eliminated（自分が脱落したか。無ければ脱落とみなす）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
 #     "勝敗は self_won を優先する（true は勝利、false は脱落）。self_won が無い時は winner_id で判断し、それも無ければ不明（-）",
 #     "勝者 ID の未確定は null と -1 のどちらも「不明」（net_client は勝者なしを -1 で渡すため）",
-#     "game_flow からの呼び出しは後の統合で行う（今は受け取って表示するだけ）"
+#     "game_flow は show_result の時に set_rematch_enabled を呼ぶ（offline のみ有効）"
 #   ]
 # }
 extends Control
@@ -45,6 +48,10 @@ var _winner_label: Label = null
 var _outcome_label: Label = null
 # 部品を組み立て済みかどうか
 var _built: bool = false
+# 再戦のボタン（_build_ui で作る）
+var _rematch_button: Button = null
+# 再戦を押せるかどうか（既定は無効。offline の試合だけ game_flow が真にする）
+var _rematch_enabled: bool = false
 # 自分のプレイヤー ID（game_flow の SELF_ID と同じ 0）
 const SELF_ID := 0
 
@@ -78,8 +85,24 @@ func show_result(result: Dictionary) -> void:
 		_refresh()
 
 # {
+#   "責務": { "set_rematch_enabled": "再戦ボタンを押せるかどうかを決める（offline の試合だけ真にする）" },
+#   "処理": ["_rematch_enabled を保持する", "部品があれば再戦ボタンの無効を反映する"],
+#   "引数": {
+#     "enabled": "真なら再戦ボタンを押せる。偽なら無効のまま"
+#   },
+#   "戻り値": [],
+#   "副作用": { "_rematch_enabled": "受け取った値を保持する", "_rematch_button": "部品があれば無効の状態を書き換える" }
+# }
+func set_rematch_enabled(enabled: bool) -> void:
+	# 有効・無効の値を保持する
+	_rematch_enabled = enabled
+	# 部品ができていれば、ボタンの無効を反映する
+	if _rematch_button != null:
+		_rematch_button.disabled = not _rematch_enabled
+
+# {
 #   "責務": { "_build_ui": "結果画面の見た目（表示欄と再戦・終了ボタン）を組み立てる" },
-#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "無効の再戦ボタン（未接続）と終了ボタンを置く"],
+#   "処理": ["縦に並べる箱を作る", "4項目と勝者の表示欄を置く", "再戦ボタンを置く（_rematch_enabled が偽なら無効）", "終了ボタンを置く"],
 #   "引数": {},
 #   "戻り値": [],
 #   "副作用": { "子ノード": "部品を追加し、_built を真にする" }
@@ -120,12 +143,12 @@ func _build_ui() -> void:
 	var buttons := HBoxContainer.new()
 	buttons.add_theme_constant_override("separation", 12)
 	box.add_child(buttons)
-	var rematch_button := Button.new()
-	# 再戦の接続（試合の作り直し）が無いため、押せないようにして未接続と示す
-	rematch_button.text = "再戦（未接続）"
-	rematch_button.disabled = true
-	rematch_button.pressed.connect(_on_rematch_pressed)
-	buttons.add_child(rematch_button)
+	_rematch_button = Button.new()
+	_rematch_button.text = "再戦"
+	# offline の試合だけ押せる（既定は無効。set_rematch_enabled で決まる）
+	_rematch_button.disabled = not _rematch_enabled
+	_rematch_button.pressed.connect(_on_rematch_pressed)
+	buttons.add_child(_rematch_button)
 	var quit_button := Button.new()
 	quit_button.text = "終了"
 	quit_button.pressed.connect(_on_quit_pressed)

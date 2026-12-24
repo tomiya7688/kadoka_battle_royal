@@ -30,7 +30,7 @@
 #     "結果段階（PHASE_RESULT）に入ったら tick を進めず、蓄積も捨てる",
 #     "終了の判定は既存の値だけで行う。offline は get_self_state の alive・alive_count と tick、online は take_events の eliminated・match",
 #     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
-#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、再戦（ボタンは無効）",
+#     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の再戦（ボタンは無効のまま）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -175,11 +175,12 @@ func begin_search() -> void:
 #   "責務": { "show_result": "試合の結果を表示する段階へ進め、結果画面に結果を渡す" },
 #   "処理": [
 #     "結果の段階へ移す（PHASE_RESULT。以後 tick は進まない）",
-#     "結果画面があれば、結果を渡して表示する"
+#     "結果画面があれば、結果を渡して表示する",
+#     "再戦ボタンを、オフライン（_mode が offline）の時だけ有効にする"
 #   ],
 #   "引数": { "result": "result.gd の形の辞書（self_won・rank・total・kills・survived_s・damage_dealt・winner_id）。無いキーは結果画面が未接続として表示する" },
 #   "戻り値": [],
-#   "副作用": { "_phase": "PHASE_RESULT に変わる", "phase_changed": "シグナルを発火する", "_result_view": "表示させる" }
+#   "副作用": { "_phase": "PHASE_RESULT に変わる", "phase_changed": "シグナルを発火する", "_result_view": "表示させる・再戦ボタンの有効が変わる" }
 # }
 func show_result(result: Dictionary) -> void:
 	# 結果の段階へ移す
@@ -187,6 +188,8 @@ func show_result(result: Dictionary) -> void:
 	# 結果画面があれば結果を渡して表示する
 	if _result_view != null:
 		_result_view.call("show_result", result)
+		# 再戦は offline の試合だけ有効にする（online の再戦は未対応）
+		_result_view.call("set_rematch_enabled", _mode == "offline")
 		_result_view.visible = true
 
 # {
@@ -297,6 +300,8 @@ func build_views() -> void:
 	_result_view = RESULT_SCENE.instantiate()
 	_result_view.visible = false
 	_result_view.quit_requested.connect(request_quit)
+	# 結果画面の再戦の押下を、GameFlow の再戦の要求へつなぐ
+	_result_view.rematch_requested.connect(request_rematch)
 	layer.add_child(_result_view)
 
 # {
