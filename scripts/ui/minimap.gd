@@ -115,13 +115,14 @@ static func square_corners(half_side: float) -> PackedVector2Array:
 #   "責務": { "island_outline_px": "島の正方形の枠を、閉じた折れ線の画素座標として求める" },
 #   "処理": [
 #     "square_corners で四隅を求める",
-#     "world_to_minimap で各隅を画素座標へ変換する",
+#     "world_to_minimap_heading で各隅を自分の向き基準の画素座標へ変換する",
 #     "各隅を中心へ向けて線幅の半分（1px）だけ縮め、線が描画範囲の外へ切れないようにする",
 #     "最初の点を末尾に足して閉じる"
 #   ],
 #   "引数": {
 #     "half_side": "島の半辺（m）",
-#     "map_size": "ミニマップの大きさ（px）"
+#     "map_size": "ミニマップの大きさ（px）",
+#     "yaw": "自分の向き（ラジアン）。省略時は 0（北を上にした表示と同じ）"
 #   },
 #   "戻り値": { "points": "枠の画素座標の配列（5点。最初と最後は同じ位置）" },
 #   "副作用": {},
@@ -129,7 +130,7 @@ static func square_corners(half_side: float) -> PackedVector2Array:
 #     "縮める量": "線幅 2.0 の半分の 1px。枠線は頂点を中心に線幅の半分ずつ外側へ広がるため、端の頂点のままだと描画範囲の外に 1px はみ出して切れる"
 #   }
 # }
-static func island_outline_px(half_side: float, map_size: Vector2) -> PackedVector2Array:
+static func island_outline_px(half_side: float, map_size: Vector2, yaw := 0.0) -> PackedVector2Array:
 	var points := PackedVector2Array()
 	var half := map_size * 0.5
 	# 島の正方形の px 半辺（短い方の辺に収まる値）
@@ -137,7 +138,7 @@ static func island_outline_px(half_side: float, map_size: Vector2) -> PackedVect
 	# 線幅の半分だけ内側へ縮める係数（頂点は中心から extent の位置にあるため）
 	var shrink := (extent - ISLAND_OUTLINE_WIDTH * 0.5) / maxf(extent, 0.0001)
 	for c in square_corners(half_side):
-		var p := world_to_minimap(c, half_side, map_size)
+		var p := world_to_minimap_heading(c, half_side, map_size, yaw)
 		points.append(half + (p - half) * shrink)
 	# 最初の点を末尾に足して閉じる
 	points.append(points[0])
@@ -165,11 +166,61 @@ static func world_to_minimap(p: Vector2, world_radius: float, map_size: Vector2)
 	return half + p * scale
 
 # {
-#   "責務": { "_draw": "島の枠・ストームの円・次の円・自分の位置と向きを描く" },
+#   "責務": { "heading_rotate": "ワールド座標（x, z の m）を、自分の向きが画面の上に来るように原点まわりに回す" },
 #   "処理": [
-#     "島の正方形の枠を灰色の折れ線で描く（island_outline_px の点列を使う）",
-#     "現在の安全地帯を白、次の安全地帯を水色の折れ線で描く",
-#     "自分の位置に点と向きの線を描く"
+#     "自分の前方 f = (-sin yaw, -cos yaw) が (0, -1)（画面の上）へ送られる回転を、角度 yaw で作る",
+#     "回転 (x cos yaw - z sin yaw, x sin yaw + z cos yaw) を返す"
+#   ],
+#   "引数": {
+#     "p": "ワールド座標（x = p.x、z = p.y）",
+#     "yaw": "自分の向き（ラジアン）。hit_relative_angle と同じ系で、0 は前方（-z）"
+#   },
+#   "戻り値": { "rotated": "回したワールド座標（x, z の m）" },
+#   "副作用": {},
+#   "補足": [
+#     "検算: yaw 0 は恒等。yaw PI/2 で前方 (-1, 0) は (0, -1) へ、右 (0, -1) は (1, 0) へ移る（回転なので向きの左右は反転しない）",
+#     "原点（島の中心）を回すので、島の枠と円は中心のまま回り、自分の位置は中心からずれる"
+#   ]
+# }
+static func heading_rotate(p: Vector2, yaw: float) -> Vector2:
+	var c := cos(yaw)
+	var s := sin(yaw)
+	return Vector2(p.x * c - p.y * s, p.x * s + p.y * c)
+
+# {
+#   "責務": { "world_to_minimap_heading": "ワールド座標を自分の向き基準（自分の前方が画面の上）の画素座標へ変換する" },
+#   "処理": [
+#     "heading_rotate で p を回す",
+#     "world_to_minimap で画素座標へ変換する"
+#   ],
+#   "引数": {
+#     "p": "ワールド座標（x, z の m）",
+#     "world_radius": "島の半辺（m）",
+#     "map_size": "ミニマップの大きさ（px）",
+#     "yaw": "自分の向き（ラジアン）"
+#   },
+#   "戻り値": { "pos": "画素座標" },
+#   "副作用": {}
+# }
+static func world_to_minimap_heading(p: Vector2, world_radius: float, map_size: Vector2, yaw: float) -> Vector2:
+	return world_to_minimap(heading_rotate(p, yaw), world_radius, map_size)
+
+# {
+#   "責務": { "_ready": "回した地図が枠の外へはみ出さないように、描画範囲で切る" },
+#   "処理": ["clip_contents を true にして、島の四隅が回転で枠外へ出ても描画を切る"],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "表示": "Control の描画範囲の外は描かれない" }
+# }
+func _ready() -> void:
+	clip_contents = true
+
+# {
+#   "責務": { "_draw": "島の枠・ストームの円・次の円・自分の位置と向きを、自分の向きが上になる地図で描く" },
+#   "処理": [
+#     "島の正方形の枠を灰色の折れ線で描く（island_outline_px の点列を自分の向きで回す）",
+#     "現在の安全地帯を白、次の安全地帯を水色の折れ線で描く（中心は自分の向きで回す）",
+#     "自分の位置に点を描き、向きの線は画面の上へ向ける（自分の前方が上のため）"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
@@ -180,22 +231,21 @@ func _draw() -> void:
 	var half := map_size * 0.5
 	var scale := minf(half.x, half.y) / maxf(island_radius, 0.0001)
 
-	# 島の正方形の枠（閉じた折れ線）
-	draw_polyline(island_outline_px(island_radius, map_size), Color(0.6, 0.6, 0.6, 0.8), ISLAND_OUTLINE_WIDTH)
+	# 島の正方形の枠（閉じた折れ線・自分の向きで回す）
+	draw_polyline(island_outline_px(island_radius, map_size, self_yaw), Color(0.6, 0.6, 0.6, 0.8), ISLAND_OUTLINE_WIDTH)
 
 	# 現在の安全地帯
-	var storm_px := world_to_minimap(storm_center, island_radius, map_size)
+	var storm_px := world_to_minimap_heading(storm_center, island_radius, map_size, self_yaw)
 	_draw_ring(storm_px, storm_radius * scale, Color.WHITE)
 
 	# 次の安全地帯
-	var next_px := world_to_minimap(next_center, island_radius, map_size)
+	var next_px := world_to_minimap_heading(next_center, island_radius, map_size, self_yaw)
 	_draw_ring(next_px, next_radius * scale, Color(0.4, 0.8, 1.0))
 
-	# 自分の位置と向き
-	var self_px := world_to_minimap(self_pos, island_radius, map_size)
+	# 自分の位置と向き（自分の前方は画面の上）
+	var self_px := world_to_minimap_heading(self_pos, island_radius, map_size, self_yaw)
 	draw_circle(self_px, SELF_DOT_RADIUS, Color(1, 0.9, 0.2))
-	var dir := Vector2(sin(self_yaw), -cos(self_yaw))
-	draw_line(self_px, self_px + dir * SELF_DOT_RADIUS * 3.0, Color(1, 0.9, 0.2), 2.0)
+	draw_line(self_px, self_px + Vector2.UP * SELF_DOT_RADIUS * 3.0, Color(1, 0.9, 0.2), 2.0)
 
 # {
 #   "責務": { "_draw_ring": "円周を閉じた折れ線として描く" },
