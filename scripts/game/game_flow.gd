@@ -305,6 +305,8 @@ func build_views() -> void:
 #     "進めることも送ることもできない（source 無し・結果段階など）なら蓄積を捨てて戻る",
 #     "delta を蓄積に足し、TICK_DT 以上の間、1 tick ずつ処理する（1 フレーム最大 MAX_TICKS_PER_FRAME 回）",
 #     "1 tick ごとに _read_input で入力辞書を作り、offline は source の step に、online は _send_online_input に渡す",
+#     "1 tick 処理するたびに pump_events で、その tick のイベントを振り分ける（生存時間を、脱落が起きた tick で求めるため）",
+#     "1 tick 処理するたびに pump_events で、その tick のイベントを振り分ける（生存時間を、脱落が起きた tick で求めるため）",
 #     "上限で打ち切ったら、残った蓄積は捨てる（追いつき続けて固まらないため）"
 #   ],
 #   "引数": { "delta": "前フレームからの経過秒" },
@@ -314,7 +316,7 @@ func build_views() -> void:
 #     "source": "offline は step で試合が進み、online は send_input で入力が送られる",
 #     "_input_source": "read_input により視点と溜めた入力を消費する"
 #   },
-#   "補足": ["step の後のイベントは、同じフレームの pump_events で取り出す"]
+#   "補足": ["step の直後にその tick のイベントを pump_events で取り出す。フレーム末尾にまとめて取ると、同じフレームの別の tick の時刻になるため"]
 # }
 func advance_ticks(delta: float) -> void:
 	var sending := _can_send_input()
@@ -329,6 +331,8 @@ func advance_ticks(delta: float) -> void:
 			_send_online_input(input)
 		else:
 			_source.call("step", input)
+		# この tick で起きたイベントを、この tick の時刻で振り分ける
+		pump_events()
 		_tick_acc -= TICK_DT
 		steps += 1
 	# 上限で止まった時は蓄積を捨てる

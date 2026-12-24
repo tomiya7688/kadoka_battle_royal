@@ -156,8 +156,8 @@ func _refresh() -> void:
 #   "責務": { "outcome_text": "結果辞書から勝利・脱落・不明（-）の表示文字を作る（純粋計算）" },
 #   "処理": [
 #     "self_won の鍵があれば、true なら「勝利」にする",
-#     "self_won の鍵が無ければ winner_id を見る。null または負の値（-1）は不明として「-」にする。自分の ID なら「勝利」にする",
-#     "負けの時は、eliminated が false（自分が脱落していない）なら未確定の「-」にする。true または鍵が無い時は「脱落」にする"
+#     "self_won の鍵が無ければ winner_id を見る。自分の ID なら「勝利」にする。null や負の値（-1）は不明なので、そのまま次へ進む",
+#     "勝利でない時は、eliminated が false（自分が脱落していない）なら未確定の「-」にする。true または鍵が無い時は、勝者が不明でも「脱落」にする"
 #   ],
 #   "引数": { "result": "結果辞書（self_won・winner_id・eliminated を見る）" },
 #   "戻り値": { "text": "勝利・脱落・- のいずれか" },
@@ -169,9 +169,7 @@ static func outcome_text(result: Dictionary) -> String:
 			return "勝利"
 	else:
 		var winner = result.get("winner_id", null)
-		if winner == null or int(winner) < 0:
-			return "-"
-		if int(winner) == SELF_ID:
+		if winner != null and int(winner) == SELF_ID:
 			return "勝利"
 	# 負けの時は、自分が脱落していた時だけ「脱落」にする（脱落していなければ未確定）
 	if not bool(result.get("eliminated", true)):
