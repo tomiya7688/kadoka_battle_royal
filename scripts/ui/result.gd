@@ -16,7 +16,7 @@
 #     "終了のボタンで quit_requested を発火する（再戦のボタンは未接続のため無効）"
 #   ],
 #   "補足": [
-#     "結果辞書のキー: self_won（自分が勝ったか）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
+#     "結果辞書のキー: self_won（自分が勝ったか）、eliminated（自分が脱落したか。無ければ脱落とみなす）、rank（順位）、total（参加人数）、kills（撃破数）、survived_s（生存秒）、damage_dealt（与ダメージ）、winner_id（勝者）",
 #     "勝敗は self_won を優先する（true は勝利、false は脱落）。self_won が無い時は winner_id で判断し、それも無ければ不明（-）",
 #     "勝者 ID の未確定は null と -1 のどちらも「不明」（net_client は勝者なしを -1 で渡すため）",
 #     "game_flow からの呼び出しは後の統合で行う（今は受け取って表示するだけ）"
@@ -155,21 +155,28 @@ func _refresh() -> void:
 # {
 #   "責務": { "outcome_text": "結果辞書から勝利・脱落・不明（-）の表示文字を作る（純粋計算）" },
 #   "処理": [
-#     "self_won の鍵があれば、true なら「勝利」、false なら「脱落」にする",
-#     "self_won の鍵が無ければ winner_id を見る。null または負の値（-1）は不明として「-」にする",
-#     "winner_id が自分の ID なら「勝利」、他の ID なら「脱落」にする"
+#     "self_won の鍵があれば、true なら「勝利」にする",
+#     "self_won の鍵が無ければ winner_id を見る。null または負の値（-1）は不明として「-」にする。自分の ID なら「勝利」にする",
+#     "負けの時は、eliminated が false（自分が脱落していない）なら未確定の「-」にする。true または鍵が無い時は「脱落」にする"
 #   ],
-#   "引数": { "result": "結果辞書（self_won・winner_id を見る）" },
+#   "引数": { "result": "結果辞書（self_won・winner_id・eliminated を見る）" },
 #   "戻り値": { "text": "勝利・脱落・- のいずれか" },
 #   "副作用": {}
 # }
 static func outcome_text(result: Dictionary) -> String:
 	if result.has("self_won"):
-		return "勝利" if bool(result["self_won"]) else "脱落"
-	var winner = result.get("winner_id", null)
-	if winner == null or int(winner) < 0:
+		if bool(result["self_won"]):
+			return "勝利"
+	else:
+		var winner = result.get("winner_id", null)
+		if winner == null or int(winner) < 0:
+			return "-"
+		if int(winner) == SELF_ID:
+			return "勝利"
+	# 負けの時は、自分が脱落していた時だけ「脱落」にする（脱落していなければ未確定）
+	if not bool(result.get("eliminated", true)):
 		return "-"
-	return "勝利" if int(winner) == SELF_ID else "脱落"
+	return "脱落"
 
 # {
 #   "責務": { "winner_name": "勝者 ID から勝者欄に出す名前を作る（純粋計算）" },

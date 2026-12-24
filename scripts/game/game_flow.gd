@@ -190,17 +190,16 @@ func show_result(result: Dictionary) -> void:
 		_result_view.visible = true
 
 # {
-#   "責務": { "request_rematch": "結果画面から再戦を要求する" },
-#   "処理": ["rematch_requested を発火する", "降下の段階から試合を始め直す"],
+#   "責務": { "request_rematch": "結果画面から再戦を要求する（試合の作り直しは行わない）" },
+#   "処理": ["rematch_requested を発火するだけにする", "start_match は呼ばない（終わった BrWorld のまま再開すると即終了するため）"],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "rematch_requested": "シグナルを発火する", "_phase": "PHASE_DESCENT に戻る" }
+#   "副作用": { "rematch_requested": "シグナルを発火する" },
+#   "補足": ["試合の作り直しの手順は main.gd の make_source にあり、固定シードのため GameFlow からは使えない。作り直しは main.gd 側の接続後の統合で行う"]
 # }
 func request_rematch() -> void:
-	# 再戦の要求を外へ知らせる
+	# 再戦の要求を外へ知らせる（作り直しは受け手が行う）
 	rematch_requested.emit()
-	# 降下の段階から始め直す
-	start_match()
 
 # {
 #   "責務": { "request_quit": "試合を終えてアプリを閉じる要求を外へ知らせる" },
@@ -464,7 +463,7 @@ func _match_over() -> bool:
 	return not bool(state.get("alive", false)) or alive_count <= 1
 
 # {
-#   "責務": { "_build_result": "自分の結果（勝者・撃破数・生存時間・与ダメージ）を result.gd の形の辞書にする" },
+#   "責務": { "_build_result": "自分の結果（勝者・脱落の有無・撃破数・生存時間・与ダメージ）を result.gd の形の辞書にする" },
 #   "処理": [
 #     "生存時間は、脱落していればその時点、生き残っていれば試合の経過秒にする",
 #     "offline は生存者が1人で自分が生きていれば、online は結果の match の勝者が自分なら、勝ちにする",
@@ -472,9 +471,9 @@ func _match_over() -> bool:
 #     "確定した順位（_confirmed_rank。Rust の値）が取れた時だけ rank を入れる。取れなければ入れない"
 #   ],
 #   "引数": {},
-#   "戻り値": { "result": "self_won（自分が勝った時 true、負けた時と不明な時 false）・rank（Rust の確定順位が取れた時のみ）・total（参加人数が分かった時のみ）・kills・survived_s・damage_dealt・winner_id（勝った時のみ）を持つ辞書" },
+#   "戻り値": { "result": "self_won（自分が勝った時 true、負けた時と不明な時 false）・eliminated（自分が脱落した時 true）・rank（Rust の確定順位が取れた時のみ）・total（参加人数が分かった時のみ）・kills・survived_s・damage_dealt・winner_id（勝った時のみ）を持つ辞書" },
 #   "副作用": {},
-#   "補足": ["順位は GDScript で推定せず、_confirmed_rank（Rust の placement）から取る", "勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない", "総数は start_match で控えた参加人数を入れる", "勝敗は self_won で渡す（結果画面の「勝利」「敗北」の表示に使う）"]
+#   "補足": ["順位は GDScript で推定せず、_confirmed_rank（Rust の placement）から取る", "勝者の ID は自分が勝った時だけ分かるため、負けた時は入れない", "総数は start_match で控えた参加人数を入れる", "勝敗は self_won で渡す（結果画面の「勝利」「脱落」の表示に使う）", "脱落したかは eliminated で渡す（脱落していない負けは結果画面で「-」にする）"]
 # }
 func _build_result() -> Dictionary:
 	var state: Dictionary = _source.call("get_self_state")
@@ -485,6 +484,7 @@ func _build_result() -> Dictionary:
 	var survived := _self_out_s if _self_out_s >= 0.0 else _match_seconds()
 	var result := {
 		"self_won": won,
+		"eliminated": _self_out_s >= 0.0,
 		"kills": _kills,
 		"survived_s": survived,
 		"damage_dealt": int(round(_damage_dealt)),

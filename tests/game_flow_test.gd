@@ -199,6 +199,8 @@ func test_result_labels_follow_spec() -> void:
 	check(result_script.outcome_text({"winner_id": null}) == "-", "勝者が null なら不明（-）と表示する")
 	check(result_script.outcome_text({"winner_id": -1}) == "-", "勝者が -1 なら不明（-）と表示する")
 	check(result_script.outcome_text({}) == "-", "勝敗のキーも勝者も無ければ不明（-）と表示する")
+	check(result_script.outcome_text({"self_won": false, "eliminated": true}) == "脱落", "脱落していて負けなら脱落と表示する")
+	check(result_script.outcome_text({"self_won": false, "eliminated": false}) == "-", "脱落していないのに勝者が無いなら不明（-）と表示する")
 	check(result_script.rank_text(7, 20) == "順位: 7位/20", "順位と参加人数があれば N位/総数と表示する")
 	check(result_script.rank_text(7, 0) == "順位: 7位", "参加人数が無ければ N位と表示する")
 	check(result_script.rank_text(0, 20) == "順位: -", "順位が無ければ順位は未接続（-）と表示する")
