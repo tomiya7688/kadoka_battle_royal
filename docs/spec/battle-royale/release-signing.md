@@ -10,7 +10,7 @@
 
 結論は次の通りです。
 
-- Linux 配布物は、SHA256SUMS の GPG 署名と、tar.gz・zip・SHA256SUMS への GitHub artifact attestation で真正性を確認できる構成です。
+- Linux 配布物は、SHA256SUMS の GPG 署名と、tar.gz・zip・SHA256SUMS への GitHub artifact attestation で改ざんの検知を確認できる構成です。作者の真正性は、利用者が公開鍵の指紋を別経路で確認した場合に限り確認できます。
 - Windows 配布物は、zip の中の exe と dll に Authenticode 署名を付け、CI で署名の状態とタイムスタンプの有無を確認する構成です。ただし署名を実際に行う `tools/build_release.ps1` は今回読んでいないため、署名処理の中身は未確認です。
 - 署名が無ければリリースを公開しない設計です（署名の前提確認と publish の `needs`）。
 - macOS は現状の対象外です。Android、パッケージ、コンテナも現状の配布物にはありません。
