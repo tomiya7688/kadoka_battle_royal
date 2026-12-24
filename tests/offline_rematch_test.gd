@@ -110,3 +110,56 @@ func test_offline_rematch_reaches_result_again() -> void:
 
 	flow.free()
 	main.free()
+
+# {
+#   "責務": { "test_request_rematch_starts_new_match": "結果が出た後に GameFlow の request_rematch を呼ぶと、main.gd が新しい試合を作り、段階が降下に戻ることを検査する" },
+#   "処理": [
+#     "BrWorld が無ければ失敗にして戻る",
+#     "GameFlow と main.gd を用意し、main.gd の再戦の受け手を rematch_requested につなぐ",
+#     "1 回目の試合を結果段階まで進め、再戦ボタンが有効になっていることを検査する",
+#     "request_rematch を呼び、新しい BrWorld・降下の段階・tick 0 を検査する"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "failures": "各検査が失敗すると記録される" },
+#   "補足": ["結果画面の再戦ボタンの接続（_result_view の rematch_requested から request_rematch）も同時に検査する"]
+# }
+func test_request_rematch_starts_new_match() -> void:
+	if not ClassDB.class_exists(WORLD_CLASS):
+		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
+		return
+
+	# main.gd と GameFlow を用意する（main.gd はシーンツリーに入れない）
+	var main = MAIN_SCRIPT.new()
+	var flow = FLOW_SCRIPT.new()
+	flow.build_views()
+	flow._result_view._ready()
+	# 再戦の受け手を、起動時の _start_game と同じように接続する
+	flow.rematch_requested.connect(main._on_rematch_requested)
+
+	# 1 回目の試合を結果段階まで進める
+	var first_world = main.make_source("offline")
+	flow.set_source(first_world, "offline")
+	flow.start_match()
+	main._flow = flow
+	main._mode = "offline"
+	main._source = first_world
+
+	check(_run_to_result(flow, first_world), "1 回目の試合が結果段階に到達しない")
+	if flow.get_phase() != FLOW_SCRIPT.PHASE_RESULT:
+		flow.free()
+		main.free()
+		return
+	# offline の結果では再戦ボタンが有効になっている
+	check(not flow._result_view._rematch_button.disabled, "offline の結果で再戦ボタンが無効のまま")
+
+	# 結果画面の再戦の押下と同じ経路で request_rematch を呼ぶ
+	flow.request_rematch()
+	var second_world = main._source
+	check(second_world != null and second_world != first_world, "request_rematch の後に新しい BrWorld に入れ替わっていない")
+	check(flow.get_phase() == FLOW_SCRIPT.PHASE_DESCENT, "request_rematch の後に降下の段階へ戻っていない（段階 %d）" % flow.get_phase())
+	if second_world != null:
+		check(int(second_world.call("tick")) == 0, "再戦の試合が tick 0 から始まっていない")
+
+	flow.free()
+	main.free()
