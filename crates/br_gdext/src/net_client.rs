@@ -13,11 +13,14 @@ use godot::prelude::*;
 use renet::{ChannelConfig, ConnectionConfig, RenetClient, SendType};
 use renet_netcode::{ClientAuthentication, ConnectToken, NetcodeClientTransport};
 
+use br_core::loot::LootItem;
+use br_core::map;
 use br_core::movement::{self, MoveInput, MoveState, MoveWorld, Vec3 as MoveVec};
 use br_core::protocol::{
     self, Buttons, Channel, ClientMessage, InputFrame, JoinAck, MatchPhase, PlacementRow, PlayerState, ServerMessage,
     Snapshot, MAX_INPUT_FRAMES,
 };
+use br_core::world::initial_loot_for;
 
 use crate::world_bridge::flip_yaw_deg;
 
@@ -859,6 +862,28 @@ fn phase_index(phase: MatchPhase) -> i64 {
 
 /*
 {
+  "責務": { "initial_loot_from_seed": "JoinAck の map_seed から、試合開始時の拾得物の一覧を作る" },
+  "処理": [
+    "map_seed が無ければ（参加前は）空の一覧を返す",
+    "map_seed からマップを生成し、initial_loot_for で拾得物を配置する（BrWorld::new と同じ手順）"
+  ],
+  "引数": { "map_seed": "JoinAck の map_seed。参加前は None" },
+  "戻り値": { "items": "拾得物の一覧（id の順）。参加前は空" },
+  "副作用": { "なし": "乱数は initial_loot_for が派生させた DetRng だけを使う" }
+}
+*/
+pub fn initial_loot_from_seed(map_seed: Option<u64>) -> Vec<LootItem> {
+    match map_seed {
+        None => Vec::new(),
+        Some(seed) => {
+            let generated = map::generate(seed);
+            initial_loot_for(seed, &generated)
+        }
+    }
+}
+
+/*
+{
   "責務": { "Link": "接続中の renet クライアントと、その通信路（トランスポート）の組" },
   "フィールド": { "client": "renet のクライアント", "transport": "UDP と接続トークンの通信路" }
 }
@@ -882,6 +907,7 @@ struct Link {
     "buffer": "他者のためのスナップショットのバッファ",
     "events": "受信したイベント（take_events で取り出す）",
     "join": "参加応答。受理されるまで None",
+    "map_seed": "JoinAck の map_seed。拾得の一覧を作る種。受理されるまで None",
     "clock_secs": "poll で積み上げた経過秒（受信時刻に使う）",
     "last_yaw_deg・last_pitch_deg": "最後に送った視点（度）",
     "last_error": "最後の切断理由・エラーの説明",
@@ -909,6 +935,8 @@ pub struct BrNetClient {
     events: VecDeque<ServerMessage>,
     /// 参加応答。受理されるまで None。
     join: Option<JoinAck>,
+    /// JoinAck の map_seed。拾得の一覧を作る種。受理されるまで None。
+    map_seed: Option<u64>,
     /// poll で積み上げた経過秒。
     clock_secs: f64,
     /// 最後に送った視点の向き（度）。
@@ -941,6 +969,7 @@ impl IRefCounted for BrNetClient {
             buffer: SnapshotBuffer::default(),
             events: VecDeque::new(),
             join: None,
+            map_seed: None,
             clock_secs: 0.0,
             last_yaw_deg: 0.0,
             last_pitch_deg: 0.0,
@@ -979,6 +1008,7 @@ impl BrNetClient {
                 self.buffer = SnapshotBuffer::default();
                 self.events.clear();
                 self.join = None;
+                self.map_seed = None;
                 self.last_error.clear();
                 true
             }
@@ -1277,6 +1307,34 @@ impl BrNetClient {
         }
         out
     }
+
+    /*
+    {
+      "責務": { "loot_spots": "試合開始時の拾得物の一覧を id・item_id・position の辞書の配列で返す" },
+      "処理": [
+        "JoinAck の map_seed から initial_loot_from_seed で一覧を作る",
+        "各拾得物を BrWorld.loot_spots と同じキーの辞書にする"
+      ],
+      "戻り値": { "loot_spots": "拾得物の辞書の配列。参加前（JoinAck の前）は空" },
+      "補足": ["拾われた後の除去は呼び出し側（loot_view.gd の remove_picked）が Pickup の pickup_id で行う"]
+    }
+    */
+    /// 試合開始時の拾得物の一覧を返す。
+    #[func]
+    fn loot_spots(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        for item in initial_loot_from_seed(self.map_seed) {
+            let mut dict = VarDictionary::new();
+            dict.set("id", i64::from(item.id));
+            dict.set("item_id", item.kind.id());
+            dict.set(
+                "position",
+                Vector3::new(item.position[0], item.position[1], item.position[2]),
+            );
+            out.push(&dict);
+        }
+        out
+    }
 }
 
 impl BrNetClient {
@@ -1321,7 +1379,10 @@ impl BrNetClient {
     fn handle_incoming(&mut self, bytes: &[u8]) {
         match protocol::decode_server(bytes) {
             Err(_) => self.dropped += 1,
-            Ok(ServerMessage::JoinAck(j)) => self.join = Some(j),
+            Ok(ServerMessage::JoinAck(j)) => {
+                self.join = Some(j);
+                self.map_seed = Some(j.map_seed);
+            }
             Ok(ServerMessage::Snapshot(s)) => self.on_snapshot(s),
             Ok(other) => {
                 if self.events.len() >= EVENT_QUEUE_LIMIT {
@@ -1621,6 +1682,19 @@ mod tests {
         assert_eq!(self_placement(&rows, Some(7)), Some(3), "負けた時は脱落の順位");
         assert_eq!(self_placement(&rows, Some(9)), None, "結果表に無ければ None");
         assert_eq!(self_placement(&rows, None), None, "参加前は None");
+    }
+
+    #[test]
+    fn 拾得の一覧はシードからworldと同じidになる() {
+        use std::collections::BTreeSet;
+        let seed = 0x5EED_u64;
+        let world = br_core::world::World::new(seed, &[1, 2, 3, 4]).expect("試合を作れる");
+        let from_world: BTreeSet<u32> = world.loot_view().iter().map(|v| v.id).collect();
+        let from_client: BTreeSet<u32> = initial_loot_from_seed(Some(seed)).iter().map(|l| l.id).collect();
+        assert!(!from_world.is_empty(), "BrWorld の拾得物が 0 件");
+        assert!(!from_client.is_empty(), "一覧が 0 件");
+        assert_eq!(from_world, from_client);
+        assert!(initial_loot_from_seed(None).is_empty());
     }
 
     #[test]
