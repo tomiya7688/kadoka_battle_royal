@@ -119,7 +119,7 @@ W2-1 を先に完了させ、W2-2〜W2-8 は並列に進めます（W2-1 が置�
 - 検証コマンド: `tools/run_tests.sh`
 
 ### W3-8 開始画面・結果画面・橋渡しテスト（H）
-- 実状: 未完了（残り: 橋渡し試験のファイル名の決定。仕様は tests/test_bridge.gd、実ファイルは tests/bridge_test.gd。開始画面の「未実装」コメントの更新）
+- 実状: 未完了（残り: 橋渡し試験のファイル名の決定。仕様は tests/test_bridge.gd、実ファイルは tests/bridge_test.gd。scripts/main.gd の開始画面の「未実装」コメントの更新（menu.gd には該当コメントなし））
 - 担当ファイル: `scenes/menu.tscn`、`scripts/ui/menu.gd`、`scripts/ui/result.gd`、`tests/test_bridge.gd`
 - 完了条件: 「オフライン」「オンライン（アドレス・トークンファイル）」の選択、結果画面（順位・撃破数・生存時間・与ダメージ、再戦）。`test_bridge.gd` が同じ seed の `BrMap` の同一性と `BrWorld` の 600 tick 進行を検査する。
 - 検証コマンド: `tools/build_ext.sh && tools/run_tests.sh`
