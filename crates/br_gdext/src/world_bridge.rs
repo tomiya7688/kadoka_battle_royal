@@ -48,7 +48,11 @@ pub fn flip_yaw_deg(yaw: f32) -> f32 {
     "move": "移動方向（x, y）。y は前後の軸として world の z に渡す",
     "yaw_deg": "向き（度）", "pitch_deg": "上下（度）",
     "dash": "ダッシュ", "jump": "ジャンプ", "crouch": "しゃがみ", "fire": "射撃", "heal": "回復",
-    "interact": "拾得（E）。近くの拾得物を拾う要求として step で扱う"
+    "interact": "拾得（E）。近くの拾得物を拾う要求として step で扱う",
+    "ads": "ADS（右クリック）。PlayerInput に欄が無いため変換では無視する",
+    "reload": "リロード（R）。PlayerInput に欄が無いため変換では無視する",
+    "weapon_slot": "武器の番号（1〜9、無ければ 0）。PlayerInput に欄が無いため変換では無視する",
+    "wheel": "ホイール（上 +1、下 -1、無ければ 0）。PlayerInput に欄が無いため変換では無視する"
   },
   "補足": ["入力辞書に無いキーは false・0 として扱う（player_input.gd の make_input と同じ既定）"]
 }
@@ -73,6 +77,14 @@ pub struct RawInput {
     pub heal: bool,
     /// 拾得（E）。
     pub interact: bool,
+    /// ADS（右クリック）。PlayerInput に欄が無いため変換では使わない。
+    pub ads: bool,
+    /// リロード（R）。PlayerInput に欄が無いため変換では使わない。
+    pub reload: bool,
+    /// 武器の番号（1〜9、無ければ 0）。PlayerInput に欄が無いため変換では使わない。
+    pub weapon_slot: i64,
+    /// ホイール（上 +1、下 -1、無ければ 0）。PlayerInput に欄が無いため変換では使わない。
+    pub wheel: i64,
 }
 
 /*
@@ -82,12 +94,12 @@ pub struct RawInput {
     "画面基準の移動（x=右、y=前）を、画面の向き yaw でワールドの x・z に回して move_dir に入れる（前=(-sin, -cos)、右=(cos, -sin)）",
     "向きは flip_yaw_rad で br_core の向きに直し、上下は度からラジアンに直す",
     "dash を sprint、heal を use_heal に対応させる",
-    "PlayerInput に無い入力（ads・reload・weapon_slot・wheel）は無視する",
+    "PlayerInput に無い入力（ads・reload・weapon_slot・wheel）は無視する。World にも入力の欄が無いため、後続で br_core に欄を足して接続する",
     "拾得（interact）は World の拾得物を見る段階が必要なため、ここでは pickup を None のままにする"
   ],
   "引数": { "id": "プレイヤーID", "raw": "入力の生の値" },
   "戻り値": { "input": "World::step に渡す入力（pickup は None）" },
-  "補足": ["拾得の対象は nearest_loot_in_range で決め、step で pickup に入れる"]
+  "補足": ["拾得の対象は nearest_loot_in_range で決め、step で pickup に入れる。ads・reload・weapon_slot・wheel は未接続。PlayerInput に欄が無いため後続で接続する（World にも欄が無い）"]
 }
 */
 pub fn raw_to_player_input(id: u32, raw: RawInput) -> PlayerInput {
@@ -417,6 +429,7 @@ fn event_dict(event: WorldEvent) -> VarDictionary {
   "処理": [
     "move を Vector2 として読み、無ければ零ベクトル",
     "yaw・pitch を数値として読み、無ければ 0",
+    "weapon_slot・wheel を整数として読み、無ければ 0",
     "bool のキーは無ければ false"
   ],
   "引数": { "input": "入力辞書" },
@@ -440,6 +453,12 @@ fn read_raw_input(input: &VarDictionary) -> RawInput {
             .and_then(|v| v.try_to::<bool>().ok())
             .unwrap_or(false)
     };
+    let int = |key: &str| {
+        input
+            .get(key)
+            .and_then(|v| v.try_to::<i64>().ok())
+            .unwrap_or(0)
+    };
     RawInput {
         move_dir,
         yaw_deg: number("yaw"),
@@ -450,6 +469,10 @@ fn read_raw_input(input: &VarDictionary) -> RawInput {
         fire: flag("fire"),
         heal: flag("heal"),
         interact: flag("interact"),
+        ads: flag("ads"),
+        reload: flag("reload"),
+        weapon_slot: int("weapon_slot"),
+        wheel: int("wheel"),
     }
 }
 
@@ -476,6 +499,10 @@ mod tests {
             fire: true,
             heal: true,
             interact: true,
+            ads: false,
+            reload: false,
+            weapon_slot: 0,
+            wheel: 0,
         };
         let cmd = raw_to_player_input(7, raw);
         assert_eq!(cmd.id, 7);
@@ -486,6 +513,32 @@ mod tests {
         assert!(cmd.sprint && cmd.jump && cmd.fire && cmd.use_heal);
         assert!(!cmd.crouch && !cmd.open_chute);
         assert_eq!(cmd.pickup, None);
+    }
+
+    /*
+    {
+      "責務": { "raw_to_player_input の無視する入力": "PlayerInput に欄が無い ads・reload・weapon_slot・wheel は変換結果を変えない" },
+      "処理": ["同じ移動・射撃の入力に、無視する入力だけを足して変換し、結果が同じことを確かめる"]
+    }
+    */
+    /// PlayerInput に欄が無い入力は変換結果に影響しない。
+    #[test]
+    fn unmapped_inputs_do_not_change_player_input() {
+        let base = RawInput {
+            fire: true,
+            ..RawInput::default()
+        };
+        let with_unmapped = RawInput {
+            ads: true,
+            reload: true,
+            weapon_slot: 3,
+            wheel: -1,
+            ..base
+        };
+        assert_eq!(
+            raw_to_player_input(0, base),
+            raw_to_player_input(0, with_unmapped)
+        );
     }
 
     /*
