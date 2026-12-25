@@ -830,7 +830,7 @@ mod tests {
         /// 処理: 接続を参加させる（テスト用）。引数: 接続 ID と名前。戻り値: 固定の JoinAck。
         fn join(&mut self, client: ClientId, _name: &str) -> Result<JoinAck, String> {
             self.members.push(client);
-            Ok(JoinAck { player_id: 0, room_id: 1, map_seed: 0, start_tick: 0 })
+            Ok(JoinAck { player_id: 0, room_id: 1, map_seed: 0, map_kind: br_core::map::MapKind::Island, start_tick: 0 })
         }
         /// 処理: 接続を外す（テスト用）。引数: 接続 ID。戻り値: なし。
         fn leave(&mut self, client: ClientId) {

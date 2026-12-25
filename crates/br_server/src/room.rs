@@ -8,6 +8,7 @@ use std::fmt;
 use br_core::config::{AMMO_IDS, ARMOR_IDS, HEAL_IDS, WEAPON_IDS};
 use br_core::damage::HitZone;
 use br_core::loot::ItemKind;
+use br_core::map::MapKind;
 use br_core::match_state::MatchPhase;
 use br_core::protocol::{
     self, quantize_yaw8, Buttons, Input, InputFrame, JoinAck, PlayerState, QuantCircle,
@@ -47,11 +48,20 @@ const NO_KILLER: u8 = 255;
 
 /*
 {
-  "責務": { "JoinInfo": "参加が決まった時に返す、ルーム・プレイヤー・試合の seed" },
+  "責務": { "DEFAULT_MAP_KIND": "サーバーが作る試合の既定の地形の種類" },
+  "補足": ["design の既定は Island。環状道路への切り替えは別の段階で行う"]
+}
+*/
+const DEFAULT_MAP_KIND: MapKind = MapKind::Island;
+
+/*
+{
+  "責務": { "JoinInfo": "参加が決まった時に返す、ルーム・プレイヤー・試合の seed と地形の種類" },
   "フィールド": {
     "room_id": "割り当てられたルームの番号",
     "player_id": "試合の中でのプレイヤー ID（人間は 0 から順に空いている番号）",
-    "seed": "そのルームの試合の seed"
+    "seed": "そのルームの試合の seed",
+    "map_kind": "そのルームの試合の地形の種類"
   }
 }
 */
@@ -63,6 +73,8 @@ pub struct JoinInfo {
     pub player_id: u32,
     /// 試合の seed。
     pub seed: u64,
+    /// 試合の地形の種類。
+    pub map_kind: MapKind,
 }
 
 /*
@@ -212,6 +224,7 @@ struct Member {
   "責務": { "Room": "1 つの試合（待機中または進行中）の状態を持つ" },
   "フィールド": {
     "seed": "試合の seed",
+    "kind": "試合の地形の種類（待機中のルームは既定の Island）",
     "members": "参加中の人間（クライアント ID の昇順）",
     "elapsed_s": "待機中に最初の参加から経過した秒数",
     "player_ids": "World に渡した全プレイヤー ID（人間とボット）",
@@ -227,6 +240,8 @@ struct Member {
 struct Room {
     /// 試合の seed。
     seed: u64,
+    /// 試合の地形の種類。
+    kind: MapKind,
     /// 参加中の人間（クライアント ID の昇順）。
     members: BTreeMap<u64, Member>,
     /// 待機中に最初の参加から経過した秒数。
@@ -259,6 +274,7 @@ impl Room {
     fn new(seed: u64) -> Self {
         Self {
             seed,
+            kind: DEFAULT_MAP_KIND,
             members: BTreeMap::new(),
             elapsed_s: 0.0,
             player_ids: Vec::new(),
@@ -374,11 +390,13 @@ impl RoomManager {
             },
         );
         let seed = room.seed;
+        let map_kind = room.kind;
         self.client_room.insert(client_id, room_id);
         Ok(JoinInfo {
             room_id,
             player_id,
             seed,
+            map_kind,
         })
     }
 
@@ -493,7 +511,7 @@ impl RoomManager {
                     && (room.elapsed_s >= cfg.start_delay_s as f32
                         || humans >= cfg.players_per_match);
                 if ready {
-                    match start_world(room.seed, &room.members, &cfg) {
+                    match start_world(room.seed, room.kind, &room.members, &cfg) {
                         Some((world, ids)) => {
                             room.storm_stage = Some(world.storm_view().stage);
                             room.world = Some(world);
@@ -679,14 +697,15 @@ impl RoomManager {
   "責務": { "start_world": "参加者とボット補充から World を作る" },
   "処理": [
     "人間のプレイヤー ID を集め、fill_with_bots なら空いている ID を players_per_match まで足す",
-    "World::new に渡し、作れなければ None"
+    "World::new_with_kind に種類を渡し、作れなければ None"
   ],
-  "引数": { "seed": "試合の seed", "members": "参加中の人間", "cfg": "[match] 節の設定" },
+  "引数": { "seed": "試合の seed", "kind": "試合の地形の種類", "members": "参加中の人間", "cfg": "[match] 節の設定" },
   "戻り値": { "world_and_ids": "作った World と全プレイヤー ID。失敗なら None" }
 }
 */
 fn start_world(
     seed: u64,
+    kind: MapKind,
     members: &BTreeMap<u64, Member>,
     cfg: &MatchSection,
 ) -> Option<(World, Vec<u32>)> {
@@ -699,7 +718,7 @@ fn start_world(
             .collect();
         ids.extend(fill);
     }
-    let world = World::new(seed, &ids).ok()?;
+    let world = World::new_with_kind(seed, kind, &ids).ok()?;
     Some((world, ids))
 }
 
@@ -1133,6 +1152,7 @@ impl RoomHost for RoomManager {
             player_id,
             room_id: info.room_id,
             map_seed: info.seed,
+            map_kind: info.map_kind,
             start_tick: 0,
         })
     }
@@ -1302,6 +1322,24 @@ mod tests {
         assert_eq!(c.player_id, 0);
         assert_eq!(m.room_of(2), Some(a.room_id));
         assert_eq!(m.members(a.room_id), vec![1, 2]);
+    }
+
+    /*
+    {
+      "責務": { "join_gives_default_map_kind": "参加の応答は既定の地形の種類（Island）を返す" },
+      "処理": ["参加させ、JoinInfo の map_kind が DEFAULT_MAP_KIND（Island）であることを確かめる", "RoomHost の join でも JoinAck の map_kind が Island になることを確かめる"]
+    }
+    */
+    #[test]
+    fn join_gives_default_map_kind() {
+        let mut m = RoomManager::new(&cfg(2, 2, true, 30, 1));
+        let info = m.join(1, "a").expect("参加できる");
+        assert_eq!(info.map_kind, MapKind::Island);
+        assert_eq!(DEFAULT_MAP_KIND, MapKind::Island);
+
+        let mut host = RoomManager::new(&cfg(2, 2, true, 30, 1));
+        let ack = RoomHost::join(&mut host, 2, "b").expect("参加できる");
+        assert_eq!(ack.map_kind, MapKind::Island);
     }
 
     #[test]

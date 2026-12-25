@@ -192,7 +192,7 @@ pub struct LootSpot {
 }
 */
 /// 地形の種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MapKind {
     /// 島（建物・木・岩のある既定のマップ）。
     Island,
