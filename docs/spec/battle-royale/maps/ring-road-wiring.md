@@ -100,7 +100,7 @@
 
 ### 段階2: 試合と通信に種類を通す（br_core とサーバー）
 
-- 状態: 実装済み（1377889fce5630801c7371bf0dc347d097cbb6ae）。br_core の範囲（`World::new_with_kind`、車の障害物、決定性試験）。`JoinAck` の種類・`initial_loot_from_seed` の引数・サーバー側は未着手。
+- 状態: 実装済み（9da37b4371ddf1ea7519160db88d3f4f1d581aaa・サーバーを含む）。br_core の範囲（`World::new_with_kind`、車の障害物、決定性試験）に加え、`JoinAck` の地形の種類（`PROTOCOL_VERSION` 2）、`initial_loot_from_seed` の種類の引数、サーバーの既定の種類（Island）を含みます。
 - 作業:
   - `World::new_with_kind(seed, kind, players)` を追加します。既存の `World::new` は `Island` で呼びます。
   - `Ring` の車を障害物の列に、`weapon_spots` を屋外の拾得スポットに入れます。
