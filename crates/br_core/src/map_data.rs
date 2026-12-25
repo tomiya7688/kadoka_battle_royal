@@ -10,6 +10,10 @@ use std::fmt;
 /// 対応するマップファイルの形式の版。これ以外の版は読み込みを拒否する。
 pub const FORMAT_VERSION: u32 = 1;
 
+// FNV-1a（64 ビット）の初期値と素数。アルゴリズムの標準値で、マップの寸法とは無関係
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
 /*
 {
   "責務": { "MapBounds": "戦場の範囲を x と z の最小・最大（cm）で持つ" },
@@ -164,6 +168,90 @@ impl std::error::Error for MapFileError {}
 
 /*
 {
+  "責務": { "map_check": "マップファイルの形式の検査を行い、見つかった失敗をすべて種類ごとに集める" },
+  "処理": [
+    "形式の版・map_id・bounds をこの順に確かめ、失敗があれば追加する",
+    "boxes を先頭から順に調べ、箱ごとに最初に見つかった失敗を 1 つだけ追加する（id の空、id の重複、寸法の正値、bounds の内側）",
+    "追加された失敗を、見つかった順のまま返す"
+  ],
+  "引数": { "file": "検査するマップファイル" },
+  "戻り値": { "errors": "見つかった失敗の並び。空なら問題なし。先頭は validate が返す失敗と同じ" },
+  "エラー": {
+    "UnsupportedFormatVersion": "形式の版が対応外",
+    "EmptyMapId": "map_id が空",
+    "InvalidBounds": "bounds が空の範囲",
+    "EmptyBoxId": "箱の id が空",
+    "DuplicateBoxId": "箱の id が前の箱と重複",
+    "InvalidBoxSize": "箱の幅・高さ・奥行きのどれかが 0 以下",
+    "BoxOutsideBounds": "箱の底面の一部が bounds の外"
+  },
+  "補足": [
+    "副作用はない。同じ入力には同じ順番の結果を返す",
+    "箱の寸法の上限・数の上限・座標の刻みは未決のため、ここでは検査しない",
+    "重複の判定は BTreeSet を使い、順序に依存しない"
+  ]
+}
+*/
+pub fn map_check(file: &MapFile) -> Vec<MapFileError> {
+    // 見つかった失敗を、見つかった順に集める
+    let mut errors = Vec::new();
+    // 形式の版を確かめる。知らない版は読み込みを拒否する
+    if file.format_version != FORMAT_VERSION {
+        errors.push(MapFileError::UnsupportedFormatVersion {
+            found: file.format_version,
+        });
+    }
+    // map_id は空であってはならない
+    if file.map_id.is_empty() {
+        errors.push(MapFileError::EmptyMapId);
+    }
+    // 範囲は両方向に正の幅を持つこと
+    let b = &file.bounds;
+    if b.min_x >= b.max_x || b.min_z >= b.max_z {
+        errors.push(MapFileError::InvalidBounds);
+    }
+    // 既に見た箱の id。重複の判定に使う
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (index, spec) in file.boxes.iter().enumerate() {
+        // id は空であってはならない。この箱の他の検査は行わない
+        if spec.id.is_empty() {
+            errors.push(MapFileError::EmptyBoxId { index });
+            continue;
+        }
+        // 同じ id が前にあれば重複。この箱の他の検査は行わない
+        if !seen.insert(spec.id.as_str()) {
+            errors.push(MapFileError::DuplicateBoxId {
+                id: spec.id.clone(),
+            });
+            continue;
+        }
+        // 寸法は全て正の値であること
+        if spec.size_x <= 0 || spec.size_y <= 0 || spec.size_z <= 0 {
+            errors.push(MapFileError::InvalidBoxSize {
+                id: spec.id.clone(),
+            });
+            continue;
+        }
+        // 底面が bounds の内側に収まるかを、中心の 2 倍の値で確かめる（半センチを丸めない）
+        let left2 = 2 * i64::from(spec.center_x) - i64::from(spec.size_x);
+        let right2 = 2 * i64::from(spec.center_x) + i64::from(spec.size_x);
+        let near2 = 2 * i64::from(spec.center_z) - i64::from(spec.size_z);
+        let far2 = 2 * i64::from(spec.center_z) + i64::from(spec.size_z);
+        if left2 < 2 * i64::from(b.min_x)
+            || right2 > 2 * i64::from(b.max_x)
+            || near2 < 2 * i64::from(b.min_z)
+            || far2 > 2 * i64::from(b.max_z)
+        {
+            errors.push(MapFileError::BoxOutsideBounds {
+                id: spec.id.clone(),
+            });
+        }
+    }
+    errors
+}
+
+/*
+{
   "責務": { "validate": "マップファイルの内容が形式の決まりに合うかを確かめる" },
   "処理": [
     "形式の版が FORMAT_VERSION と一致するかを確かめる",
@@ -191,56 +279,43 @@ impl std::error::Error for MapFileError {}
 }
 */
 pub fn validate(file: &MapFile) -> Result<(), MapFileError> {
-    // 形式の版を確かめる。知らない版は読み込みを拒否する
-    if file.format_version != FORMAT_VERSION {
-        return Err(MapFileError::UnsupportedFormatVersion {
-            found: file.format_version,
-        });
+    // map_check の結果の先頭を返す。失敗がなければ Ok
+    match map_check(file).into_iter().next() {
+        Some(first) => Err(first),
+        None => Ok(()),
     }
-    // map_id は空であってはならない
-    if file.map_id.is_empty() {
-        return Err(MapFileError::EmptyMapId);
+}
+
+/*
+{
+  "責務": { "content_hash": "マップファイルの内容から、決まった順の直列化を経て決定的な 64 ビットの値を作る" },
+  "処理": [
+    "postcard で MapFile を直列化する。フィールドは宣言の順、配列は並びのままの順で書かれる",
+    "直列化したバイト列に FNV-1a（64 ビット）を掛けて値を作る",
+    "作った値を返す"
+  ],
+  "引数": { "file": "ハッシュを作るマップファイル" },
+  "戻り値": { "hash": "内容から作った 64 ビットの値。同じ内容なら同じ値" },
+  "エラー": { "直列化の失敗": "postcard の直列化が失敗したとき（通常は起きない）" },
+  "副作用": "なし",
+  "補足": [
+    "暗号学的な強さはない。同じ内容かを確かめる一致の確認にだけ使う",
+    "JSON の空白や改行は内容に含まれないため、ファイルの書式が違っても同じ値になる",
+    "箱の並び順は内容の一部なので、並べ替えると値が変わる",
+    "整数は固定の表現で書かれ、OS のバイト順に依存しない"
+  ]
+}
+*/
+pub fn content_hash(file: &MapFile) -> Result<u64, postcard::Error> {
+    // 決まった順の直列化。フィールドと配列の順番がそのまま入る
+    let bytes = postcard::to_allocvec(file)?;
+    // FNV-1a（64 ビット）で畳み込む。定数はアルゴリズムの標準値
+    let mut hash: u64 = FNV_OFFSET_BASIS;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
-    // 範囲は両方向に正の幅を持つこと
-    let b = &file.bounds;
-    if b.min_x >= b.max_x || b.min_z >= b.max_z {
-        return Err(MapFileError::InvalidBounds);
-    }
-    // 既に見た箱の id。重複の判定に使う
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for (index, spec) in file.boxes.iter().enumerate() {
-        // id は空であってはならない
-        if spec.id.is_empty() {
-            return Err(MapFileError::EmptyBoxId { index });
-        }
-        // 同じ id が前にあれば重複
-        if !seen.insert(spec.id.as_str()) {
-            return Err(MapFileError::DuplicateBoxId {
-                id: spec.id.clone(),
-            });
-        }
-        // 寸法は全て正の値であること
-        if spec.size_x <= 0 || spec.size_y <= 0 || spec.size_z <= 0 {
-            return Err(MapFileError::InvalidBoxSize {
-                id: spec.id.clone(),
-            });
-        }
-        // 底面が bounds の内側に収まるかを、中心の 2 倍の値で確かめる（半センチを丸めない）
-        let left2 = 2 * i64::from(spec.center_x) - i64::from(spec.size_x);
-        let right2 = 2 * i64::from(spec.center_x) + i64::from(spec.size_x);
-        let near2 = 2 * i64::from(spec.center_z) - i64::from(spec.size_z);
-        let far2 = 2 * i64::from(spec.center_z) + i64::from(spec.size_z);
-        if left2 < 2 * i64::from(b.min_x)
-            || right2 > 2 * i64::from(b.max_x)
-            || near2 < 2 * i64::from(b.min_z)
-            || far2 > 2 * i64::from(b.max_z)
-        {
-            return Err(MapFileError::BoxOutsideBounds {
-                id: spec.id.clone(),
-            });
-        }
-    }
-    Ok(())
+    Ok(hash)
 }
 
 #[cfg(test)]
@@ -379,5 +454,173 @@ mod tests {
         // 同じ入力は何度検証しても同じ結果になる
         let file = sample_file(vec![sample_box("a", 0, 0), sample_box("a", 0, 0)]);
         assert_eq!(validate(&file), validate(&file.clone()));
+    }
+
+    #[test]
+    fn map_data_check_valid_file_has_no_errors() {
+        // 正しいマップは検査の失敗が 1 つもない
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("b", 500, -500)]);
+        assert!(map_check(&file).is_empty());
+    }
+
+    #[test]
+    fn map_data_check_unsupported_version_is_reported() {
+        // テスト専用の値: 版 2 は対応外として種類を分けて拾う
+        let mut file = sample_file(vec![]);
+        file.format_version = 2;
+        assert_eq!(
+            map_check(&file),
+            vec![MapFileError::UnsupportedFormatVersion { found: 2 }]
+        );
+    }
+
+    #[test]
+    fn map_data_check_empty_map_id_is_reported() {
+        // map_id が空は EmptyMapId として拾う
+        let mut file = sample_file(vec![]);
+        file.map_id = String::new();
+        assert_eq!(map_check(&file), vec![MapFileError::EmptyMapId]);
+    }
+
+    #[test]
+    fn map_data_check_invalid_bounds_is_reported() {
+        // テスト専用の値: min_x が max_x と等しい範囲は InvalidBounds
+        let mut file = sample_file(vec![]);
+        file.bounds.min_x = file.bounds.max_x;
+        assert_eq!(map_check(&file), vec![MapFileError::InvalidBounds]);
+    }
+
+    #[test]
+    fn map_data_check_empty_box_id_is_reported() {
+        // 箱の id が空は、位置（index）つきで EmptyBoxId として拾う
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("", 500, 500)]);
+        assert_eq!(
+            map_check(&file),
+            vec![MapFileError::EmptyBoxId { index: 1 }]
+        );
+    }
+
+    #[test]
+    fn map_data_check_duplicate_box_id_is_reported() {
+        // 箱の id の重複は DuplicateBoxId として拾う
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("a", 500, 500)]);
+        assert_eq!(
+            map_check(&file),
+            vec![MapFileError::DuplicateBoxId {
+                id: "a".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn map_data_check_invalid_box_size_is_reported() {
+        // 寸法が 0 以下は InvalidBoxSize として拾う
+        let mut spec = sample_box("s", 0, 0);
+        spec.size_y = 0;
+        assert_eq!(
+            map_check(&sample_file(vec![spec])),
+            vec![MapFileError::InvalidBoxSize {
+                id: "s".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn map_data_check_box_outside_bounds_is_reported() {
+        // 底面の一部が範囲の外なら BoxOutsideBounds として拾う（右端が 1000 cm を 1 cm 超える）
+        let file = sample_file(vec![sample_box("o", 901, 0)]);
+        assert_eq!(
+            map_check(&file),
+            vec![MapFileError::BoxOutsideBounds {
+                id: "o".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn map_data_check_collects_kinds_in_order() {
+        // 複数の種類の失敗は、見つかった順にすべて返す。箱は 1 つにつき最初の失敗だけ
+        let mut file = sample_file(vec![
+            sample_box("", 0, 0),
+            sample_box("a", 0, 0),
+            sample_box("a", 0, 0),
+            sample_box("s", 0, 0),
+            sample_box("o", 901, 0),
+        ]);
+        file.format_version = 2;
+        file.map_id = String::new();
+        file.boxes[3].size_x = -1;
+        assert_eq!(
+            map_check(&file),
+            vec![
+                MapFileError::UnsupportedFormatVersion { found: 2 },
+                MapFileError::EmptyMapId,
+                MapFileError::EmptyBoxId { index: 0 },
+                MapFileError::DuplicateBoxId {
+                    id: "a".to_string()
+                },
+                MapFileError::InvalidBoxSize {
+                    id: "s".to_string()
+                },
+                MapFileError::BoxOutsideBounds {
+                    id: "o".to_string()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn map_data_check_first_error_matches_validate() {
+        // 検査の先頭の失敗は、従来の validate が返す失敗と同じ
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("a", 0, 0)]);
+        assert_eq!(
+            map_check(&file).first().cloned().map_or(Ok(()), Err),
+            validate(&file)
+        );
+    }
+
+    #[test]
+    fn map_data_hash_same_content_gives_same_value() {
+        // 同じ内容は、別々に作っても同じ値になる
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("b", 500, -500)]);
+        let again = sample_file(vec![sample_box("a", 0, 0), sample_box("b", 500, -500)]);
+        let first = content_hash(&file).expect("直列化できるはず");
+        assert_eq!(first, content_hash(&again).expect("直列化できるはず"));
+        assert_eq!(
+            first,
+            content_hash(&file.clone()).expect("直列化できるはず")
+        );
+    }
+
+    #[test]
+    fn map_data_hash_changes_when_one_value_changes() {
+        // テスト専用の値: 1 か所変えるたびに値が変わる（箱の順番を含む）
+        let base = sample_file(vec![sample_box("a", 0, 0), sample_box("b", 500, -500)]);
+        let base_hash = content_hash(&base).expect("直列化できるはず");
+
+        let mut name = base.clone();
+        name.name = "別の名前".to_string();
+        let mut size = base.clone();
+        size.boxes[0].size_y += 1;
+        let mut center = base.clone();
+        center.boxes[1].center_x += 1;
+        let mut order = base.clone();
+        order.boxes.swap(0, 1);
+        let mut ground = base.clone();
+        ground.ground_y = 1;
+
+        for changed in [name, size, center, order, ground] {
+            assert_ne!(content_hash(&changed).expect("直列化できるはず"), base_hash);
+        }
+    }
+
+    #[test]
+    fn map_data_hash_fixed_value_for_sample() {
+        // テスト専用の値のマップの固定の値。別の OS でも同じ値になることを確かめる
+        let file = sample_file(vec![sample_box("a", 0, 0), sample_box("b", 500, -500)]);
+        assert_eq!(
+            content_hash(&file).expect("直列化できるはず"),
+            0x3f18_7e67_ac07_1a50
+        );
     }
 }
