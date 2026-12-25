@@ -1,0 +1,142 @@
+# 環状道路を試合へ接続する方法（#39）
+
+## 要約
+
+- 環状道路（Issue #39）の配置は `ring_map.rs` の純粋関数で作れますが、試合（`World::new` とオンラインの `map_seed` 経路）からはまだ呼ばれていません。
+- 採用案は案A「`Map` に地形の種類を持たせる」です。オフラインとオンラインは既存の `map::generate` と同じ入口を通り、同じ seed と同じ種類から同じ地形を得ます。
+- 接続は3段階で行います。地形の生成（br_core）、試合と通信（world・protocol）、Godot の表示の順に進めます。
+
+- 目的: 環状道路（#39）を試合へ接続する方法を決め、採用案と手順を記録します。
+- 状態: 草案（設計の選定）
+- 最終確認日: 2026-12-25
+
+## 1. 現状
+
+以下は、このブランチのソースを読んで確かめた事実だけを書きます。
+
+### 1.1 `ring_map.rs`
+
+- 定数: `RING_RADIUS` 350m、`ROAD_WIDTH` 16m、`CAR_COUNT` 24、`CAR_JITTER_DEG` 5 度、`WEAPON_SPOT_COUNT` 40。いずれも「未確定の既定値」と明記されています。
+- `layout(seed: u64) -> RingLayout` は `DetRng::from_seed(seed).split("ring")` から、車（`"cars"`）と武器（`"weapons"`）の乱数列を分けて作ります。
+- `is_on_road(layout, x, z)` と `ring_distance(layout, a, b)` が判定と弧長を返します。
+- `crates/br_core/src/lib.rs` で `pub mod ring_map;` と公開されていますが、`ring_map` を使う箇所は `ring_map.rs` 自身のテストだけです。
+
+### 1.2 `map.rs`
+
+- `Map` は `seed`、`heights`、`buildings`、`trees`、`rocks`、`loot_spots` を持ちます。環状道路の配置を表すフィールドはありません。
+- `generate(seed: u64) -> Map` は `DetRng::from_seed(seed).split("map")` で地形を作ります。島（800m 四方）、建物 24 棟、木 300 本、岩 80 個が固定です。
+- 地形の種類を選ぶ引数はありません。ring_map の配置は、どの経路からも `Map` に入りません。
+
+### 1.3 試合の入口（オフラインとオンライン）
+
+| 経路 | 場所 | 地形の作り方 |
+| --- | --- | --- |
+| オフライン | `world.rs` の `World::new(seed, players)` | `map::generate(seed)` を呼び、`initial_loot_for(seed, &map)` で拾得物を作る |
+| オフラインの Godot 入口 | `br_gdext/src/world_bridge.rs` の `start_offline(seed)` | `World::new(seed as u64, ids)` を呼ぶ |
+| オンライン（表示） | `br_gdext/src/map_bridge.rs` の `generate(seed)` | `map::generate(seed)` を呼ぶ |
+| オンライン（拾得物） | `br_gdext/src/net_client.rs` の `initial_loot_from_seed(map_seed)` | `map::generate` と `initial_loot_for` を呼ぶ（`World::new` と同じ手順） |
+
+- 現状の `JoinAck` は `map_seed` だけを運びます。地形の種類を運ぶ項目はありません。
+- 拾得物は `world.rs` の `building_spots(map)` で、建物の内側と屋外の拾得スポットに分けて作られます。環状道路では「武器は地面に置く」と決まっているため、この分け方を流用します。
+
+### 1.4 Issue #39 の確定仕様（抜粋）
+
+- 環状道路そのものが戦場です。建物はありません。
+- 武器は道路上と地面にランダムに置きます。
+- 遮蔽物は、固定位置の車だけです。
+- 中央部は通行不可です。安置へは環状道路に沿って迂回します。
+
+## 2. 案の比較
+
+### 案A: `Map` に地形の種類を持たせる
+
+- 内容: `map.rs` に `MapKind`（`Island` と `Ring`）を追加し、`generate_kind(seed, kind)` を作ります。`Ring` のときは `Map` に `ring: Option<RingLayout>` を入れ、建物・木・岩を空にします。車は障害物（箱）として、武器は屋外の拾得スポットとして扱います。`generate(seed)` は `generate_kind(seed, Island)` の別名にして、既存の出力を変えません。
+- 同一性: オフラインもオンラインも `generate_kind(seed, kind)` を呼ぶため、同じ seed と同じ種類から同じ地形になります。種類は既定の `Island` を使い、試合ごとに指定します。
+- `map.rs` への変更量: 中。フィールドと分岐を追加します。島の経路は変えません。
+- `world.rs` への変更量: 小。`World::new_with_kind` を足し、車を既存の障害物の列へ、武器を既存の屋外拾得の列へ入れます。
+- Godot 側の変更量: 中。`start_offline` と `generate` に種類の引数を足し、車・武器・道路を描画する関数を足します。
+- 注意点: オンラインは種類を知る必要があるため、`JoinAck` に種類を足す必要があります（段階2）。
+
+### 案B: 試合の入口で地形を切り替える
+
+- 内容: `map.rs` は変えず、`ring_map.rs` に地形の生成を足します。`World` は `MatchMap::Island(Map)` と `MatchMap::Ring(RingTerrain)` のどちらかを持ちます。
+- 同一性: 同じ seed から `ring_map::layout(seed)` を作るため、同じ地形になります。
+- `map.rs` への変更量: なし。
+- `world.rs` への変更量: 大。移動の衝突、ストーム、出現位置、拾得物など、地形を参照する箇所すべてに `MatchMap` の分岐が必要です。
+- Godot 側の変更量: 中。案Aと同じく、種類の引数と描画が必要です。
+- 注意点: 分岐が試合全体に広がるため、既存の決定性試験（`tests/determinism.rs`）の対象が増えます。
+
+### 比較表
+
+| 評価軸 | 案A（Map に種類） | 案B（試合の入口で切替） |
+| --- | --- | --- |
+| オフラインとオンラインの同一性 | 同じ `generate_kind(seed, kind)` を通るため、型と関数で保証しやすい | 同じ `ring_map::layout` を通るため同一。ただし分岐が多く、確認箇所が増える |
+| `map.rs` への変更量 | 中（フィールドと分岐を追加。島の出力は変えない） | なし |
+| `world.rs` への変更量 | 小（既存の障害物・屋外拾得の列を流用） | 大（地形を参照する箇所すべてに分岐） |
+| Godot 側の変更量 | 中 | 中 |
+
+## 3. 採用案と理由
+
+採用案は **案A（`Map` に地形の種類を持たせる）** です。
+
+- 地形の入口を `map::generate` 系の1つに保てます。オフラインの `World::new` も、オンラインの `map_seed` 経路も、同じ関数を通ります。
+- `world.rs` の変更が小さく、衝突・ストーム・拾得の既存の処理を流用できます。
+- 既定の `Island` の出力を変えないため、既存の決定性試験とマップ試験をそのまま守れます。
+- 案Bは `world.rs` の分岐が広がり、試合全体の決定性の確認が重くなるため採用しません。
+
+## 4. 接続の手順
+
+### 段階1: 地形の生成を `Map` に入れる（br_core のみ）
+
+- 作業: `map.rs` に `MapKind` と `generate_kind(seed, kind)` を追加します。`Ring` では `ring_map::layout(seed)` の結果を `Map.ring` に入れ、建物・木・岩を空にします。`generate(seed)` は `Island` の別名にします。
+- 完了条件:
+  - `Island` の出力が変わらないこと（既存の `map_same_seed_same_result` などが緑）。
+  - `Ring` で `cars` と `weapon_spots` が `ring_map::layout(seed)` と一致すること。
+  - 同じ seed と同じ種類で同じ結果になること。
+- 検証コマンド:
+  - `cargo test -p br_core`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+
+### 段階2: 試合と通信に種類を通す（br_core とサーバー）
+
+- 作業:
+  - `World::new_with_kind(seed, kind, players)` を追加します。既存の `World::new` は `Island` で呼びます。
+  - `Ring` の車を障害物の列に、`weapon_spots` を屋外の拾得スポットに入れます。
+  - `initial_loot_from_seed` に種類を渡します。
+  - `JoinAck` に地形の種類を足します。古いクライアントの扱いは、段階に入る前に `design.md` の通信の節で確認します。
+- 完了条件:
+  - オフラインとオンラインで、同じ seed と種類の初期拾得物が一致すること。
+  - `Ring` を含む決定性試験で、同じ入力から同じ `state_hash` になること。
+- 検証コマンド:
+  - `cargo test --workspace`
+  - `cargo clippy --workspace --all-targets -- -D warnings`
+
+### 段階3: Godot の表示と入口（br_gdext と scripts）
+
+- 作業:
+  - `start_offline` と `map_bridge.generate` に種類の引数を足します。
+  - `map_view.gd` と `minimap.gd` で、道路の帯と車・武器の位置を描画します。
+- 完了条件: Godot の headless 試験が緑で、`Ring` を選んでもクラッシュせず、道路と車が画面に出ること。
+- 検証コマンド:
+  - `bash tools/build_ext.sh`
+  - `"$GODOT_BIN" --headless --path . --import`
+  - `bash tools/run_tests.sh`
+
+## 5. 未決事項
+
+Issue #39 の「未回収・要確認事項」に対応します。数値は `ring_map.rs` の既定値で、確定ではありません。
+
+- 道路幅（既定 16m）と全長（既定の半径 350m から、中心線の長さは約 2199m）。
+- 車の配置間隔（既定は 24 台、±5 度のずれ）と形状。
+- 中央部の通行不可の作り方（障害物の箱、地面の高さ、境界のどれにするか）。
+- 環状道路の地面の高さ（平地にするか、島の地形を残すか）。
+- 開始方式と安置生成の制約。
+- 移動アビリティ（飛行など）と、通行不可の領域の扱い。
+- 段階2の `JoinAck` の地形の種類の伝え方と、古いクライアントとの互換。
+- Issue 本文が参照する `docs/maps/ring-road.md` は、このブランチにはありません。参照する前に、その文書の所在を確認します。
+
+## 6. 関連リンク
+
+- [maps.md](../maps.md)（マップ案の比較と実装順）
+- [design.md](../design.md) 6.10（オンラインの拾得物の一覧。`JoinAck` の `map_seed` から同じ一覧を作る方法）
+- [Issue #39 環状道路](https://github.com/tomiya7688/kadoka_battle_royal/issues/39)
