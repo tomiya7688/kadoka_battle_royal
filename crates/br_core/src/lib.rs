@@ -15,6 +15,7 @@ pub mod protocol;
 pub mod ring_map;
 pub mod rng;
 pub mod storm;
+pub mod underwater;
 pub mod units;
 pub mod world;
 pub mod weapons;
