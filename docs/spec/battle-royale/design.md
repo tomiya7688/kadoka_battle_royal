@@ -20,6 +20,7 @@
 | 乱数 | 決定的 RNG。`rand_pcg` 0.10.3（PCG）。シードから全て再現する |
 | 数学 | 三角関数などは `libm` 0.2.16（純 Rust）で計算し、OS 差を避ける |
 | 直列化 | `serde` 1.0.230 ＋ `postcard` 1.2.0（安定版。2.0 は rc のため使わない） |
+| マップファイル（JSON） | `serde_json` 1.0.157。`br_gdext` だけが使う。`br_core` には入れない（[map-editor.md](map-editor.md) 段階1） |
 | 設定・CLI・ログ | `toml` 1.2.3、`clap` 4.6.10、`tracing` 0.1.45、`tracing-subscriber` 0.3.24、`ctrlc` 3.5.4、`base64` 0.23.1 |
 | 権威 | サーバー権威（ダメージ・拾得・ストーム・試合進行・勝敗はサーバーが判定する） |
 | アセット | 外部素材なし。プリミティブと生成地形のみ |
@@ -77,6 +78,7 @@
 ```
 
 - 依存方向は **br_core ← br_gdext**、**br_core ← br_server**、**GDScript → br_gdext** です。逆向きの依存は作りません。
+- マップファイル（JSON）の解析に使う `serde_json` は `br_gdext` にだけ入れます。`br_core` は serde の derive を付けたデータ型と検証だけを持ち、依存は増やしません。
 - `br_core` は他の workspace crate に依存しません。Godot の型も持ちません。入出力はプレーンな構造体（数値・配列）です。
 - `br_gdext` は `br_core` を Godot のクラス（`BrWorld`、`BrMap`、`BrNetClient`）として公開します。クライアントの通信（renet のクライアント側）も GDExtension の中で同じ crate を使います。
 - GDScript は `br_core` を直接は知らず、`br_gdext` のクラスだけを呼びます。
@@ -94,12 +96,13 @@ br.gdextension                       GDExtension の定義（W3-2）
 export_presets.cfg                   Godot 書き出し設定（W6-6）
 crates/
   br_core/
-    Cargo.toml                       依存は rand_pcg・libm・serde・postcard のみ（W2-1）
+    Cargo.toml                       依存は rand_pcg・libm・serde・postcard のみ（W2-1）。JSON（serde_json）は入れない
     src/lib.rs                       全モジュールの宣言（W2-1。以後は編集しない）
     src/units.rs                     単位・定数・tick（W2-1）
     src/rng.rs                       決定的 RNG（W2-1）
     src/config.rs                    game-design.md の数値を持つ構造体（W2-2）
     src/map.rs                       マップ生成（W2-3）
+    src/map_data.rs                  マップファイル（形式の版1・建物の箱）の serde 型と検証（map-editor.md 段階1）
     src/collision.rs                 地形・建物の衝突（W2-3）
     src/movement.rs                  移動関数 step（W2-4）
     src/weapons.rs                   武器定義・拡散・減衰（W2-5）
@@ -114,11 +117,12 @@ crates/
     tests/determinism.rs             決定性テスト（W3-1）
     examples/perf.rs                 性能測定（W5-1）
   br_gdext/
-    Cargo.toml                       crate-type = cdylib。godot（api-4-4）・renet 系（W3-2）
+    Cargo.toml                       crate-type = cdylib。godot（api-4-4）・renet 系（W3-2）・serde_json（マップファイルの JSON 解析。map-editor.md 段階1）
     src/lib.rs                       拡張の入口と全モジュール宣言（W3-2。以後は編集しない）
     src/world_bridge.rs              BrWorld（プロセス内ワールド）（W3-3）
     src/map_bridge.rs                BrMap（マップ生成と衝突の橋渡し）（W3-3）
     src/net_client.rs                BrNetClient（接続・予測・補正）（W4-7）
+    src/map_data_bridge.rs           マップファイル（JSON）を読み、br_core で検証する（map-editor.md 段階1）
   br_server/
     Cargo.toml                       バイナリ名 br-server（W4-2）
     src/main.rs                      CLI の入口・全モジュール宣言（W4-2）

@@ -6,6 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod map_bridge;
+pub mod map_data_bridge;
 pub mod net_client;
 pub mod world_bridge;
 

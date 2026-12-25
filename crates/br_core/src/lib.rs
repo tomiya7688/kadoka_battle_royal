@@ -9,6 +9,7 @@ pub mod config;
 pub mod damage;
 pub mod loot;
 pub mod map;
+pub mod map_data;
 pub mod match_state;
 pub mod movement;
 pub mod protocol;
