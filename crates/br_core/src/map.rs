@@ -1,6 +1,7 @@
 //! マップ生成。シードから高さマップ・建物・木・岩・拾得スポットを決定的に作る。
 
 use crate::collision;
+use crate::ring_map::{self, RingLayout};
 use crate::rng::DetRng;
 
 /// 島の一辺の長さ（m）。
@@ -186,19 +187,45 @@ pub struct LootSpot {
 
 /*
 {
-  "責務": { "Map": "シードから生成した地形・建物・木・岩・拾得スポットの全体" },
-  "フィールド": { "seed": "生成に使ったシード", "heights": "高さ格子（GRID_N x GRID_N、行が z）", "buildings": "建物 24 棟", "trees": "木", "rocks": "岩", "loot_spots": "拾得スポット" }
+  "責務": { "MapKind": "マップの地形の種類を表す" },
+  "補足": ["Island は建物・木・岩のある既定の島", "Ring は環状道路（建物・木・岩は無い）"]
+}
+*/
+/// 地形の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapKind {
+    /// 島（建物・木・岩のある既定のマップ）。
+    Island,
+    /// 環状道路（道路の輪だけが戦場で、建物・木・岩は無い）。
+    Ring,
+}
+
+/*
+{
+  "責務": { "Map": "シードと地形の種類から生成した地形・建物・木・岩・拾得スポットの全体" },
+  "フィールド": {
+    "seed": "生成に使ったシード",
+    "kind": "地形の種類",
+    "heights": "高さ格子（GRID_N x GRID_N、行が z）",
+    "buildings": "建物（島は 24 棟、環状道路は空）",
+    "trees": "木（環状道路は空）",
+    "rocks": "岩（環状道路は空）",
+    "loot_spots": "拾得スポット（環状道路は武器の置き場所を屋外として入れる）",
+    "ring": "環状道路の配置（島は None、環状道路は車と武器の置き場所を持つ）"
+  }
 }
 */
 /// 生成されたマップ全体。
 #[derive(Debug, Clone)]
 pub struct Map {
     pub seed: u64,
+    pub kind: MapKind,
     pub heights: Vec<f32>,
     pub buildings: Vec<Building>,
     pub trees: Vec<Tree>,
     pub rocks: Vec<Rock>,
     pub loot_spots: Vec<LootSpot>,
+    pub ring: Option<RingLayout>,
 }
 
 impl Map {
@@ -322,15 +349,32 @@ fn near_building(bs: &[Building], x: f32, z: f32, margin: f32) -> bool {
 
 /*
 {
-  "責務": { "generate": "シードからマップ（地形・建物 24 棟・木・岩・拾得スポット）を決定的に生成する" },
-  "処理": ["値ノイズと島の包絡線で高さを作る", "傾斜を上限以下に整える", "大・中・小の建物を間隔をあけて置き、足元を平らにする", "再び傾斜を整える", "木・岩・屋内外の拾得スポットを置く"],
+  "責務": { "generate": "シードから島のマップを決定的に生成する（generate_kind の Island の別名）" },
+  "処理": ["generate_kind を Island で呼ぶ"],
   "引数": { "seed": "マップのシード（同じ値なら完全に同じ結果）" },
-  "戻り値": { "map": "生成されたマップ" },
-  "補足": ["乱数は DetRng を \"map\" で分けて使い、三角関数は libm を使う"]
+  "戻り値": { "map": "生成された島のマップ" },
+  "補足": ["既存の出力を変えないため、島の生成は従来と同じ手順を通る"]
 }
 */
-/// シードからマップを生成する。
+/// シードから島のマップを生成する。
 pub fn generate(seed: u64) -> Map {
+    generate_kind(seed, MapKind::Island)
+}
+
+/*
+{
+  "責務": { "generate_kind": "シードと地形の種類からマップを決定的に生成する" },
+  "処理": ["値ノイズと島の包絡線で高さを作り、傾斜を上限以下に整える", "Ring なら高さを使い、環状道路の配置を Map に入れて返す", "Island なら大・中・小の建物を間隔をあけて置き、足元を平らにする", "Island なら再び傾斜を整え、木・岩・屋内外の拾得スポットを置く"],
+  "引数": {
+    "seed": "マップのシード（同じ値なら完全に同じ結果）",
+    "kind": "地形の種類"
+  },
+  "戻り値": { "map": "生成されたマップ" },
+  "補足": ["乱数は DetRng を \"map\" で分けて使い、三角関数は libm を使う", "同じ seed と kind なら完全に同じ結果になる"]
+}
+*/
+/// シードと地形の種類からマップを生成する。
+pub fn generate_kind(seed: u64, kind: MapKind) -> Map {
     let mut rng = DetRng::from_seed(seed).split("map");
     let salts = [rng.next_u32(), rng.next_u32(), rng.next_u32()];
     let mut h = vec![0.0f32; GRID_N * GRID_N];
@@ -351,6 +395,11 @@ pub fn generate(seed: u64) -> Map {
         }
     }
     relax(&mut h, MAX_SLOPE);
+
+    // 環状道路は建物・木・岩を置かず、島と同じ高さの上に配置だけを載せる
+    if kind == MapKind::Ring {
+        return generate_ring(seed, h);
+    }
 
     // 建物の配置（大 4 → 中 8 → 小 12）
     let mut buildings: Vec<Building> = Vec::with_capacity(24);
@@ -410,7 +459,7 @@ pub fn generate(seed: u64) -> Map {
     }
     relax(&mut h, MAX_SLOPE);
 
-    let mut map = Map { seed, heights: h, buildings, trees: Vec::new(), rocks: Vec::new(), loot_spots: Vec::new() };
+    let mut map = Map { seed, kind, heights: h, buildings, trees: Vec::new(), rocks: Vec::new(), loot_spots: Vec::new(), ring: None };
     // 建物の床の高さを均した後の値に合わせる
     for i in 0..map.buildings.len() {
         let b = map.buildings[i];
@@ -463,6 +512,41 @@ pub fn generate(seed: u64) -> Map {
         }
         map.loot_spots.push(LootSpot { x, y: gh, z, kind: LootSpotKind::Outdoor });
         outdoor += 1;
+    }
+    map
+}
+
+/*
+{
+  "責務": { "generate_ring": "環状道路の配置を Map にまとめる（建物・木・岩は空）" },
+  "処理": ["ring_map::layout(seed) で車と武器の置き場所を作り、Map の ring に入れる", "武器の置き場所を屋外の拾得スポットとして loot_spots に入れる（高さは地形から求める）"],
+  "引数": {
+    "seed": "マップのシード（環状道路の配置の元）",
+    "heights": "島と同じ手順で作った高さ格子（傾斜の調整まで済んだもの）"
+  },
+  "戻り値": { "map": "環状道路の Map" },
+  "補足": ["地面を平らにするか島の地形を残すかは未決（ring-road-wiring.md の 5 節）で、段階1では島と同じ高さを使う", "車は障害物として段階2で扱い、ここでは Map の ring に持つだけ"]
+}
+*/
+/// 環状道路の Map を、島と同じ高さの上に作る。
+fn generate_ring(seed: u64, heights: Vec<f32>) -> Map {
+    let layout = ring_map::layout(seed);
+    // 武器の置き場所は、後で拾得スポットとして使うため先に複製しておく
+    let weapon_spots = layout.weapon_spots.clone();
+    let mut map = Map {
+        seed,
+        kind: MapKind::Ring,
+        heights,
+        buildings: Vec::new(),
+        trees: Vec::new(),
+        rocks: Vec::new(),
+        loot_spots: Vec::new(),
+        ring: Some(layout),
+    };
+    // 武器の置き場所は屋外の拾得スポットとして、地形の高さを使って入れる
+    for (x, z) in weapon_spots {
+        let y = map.height_at(x, z);
+        map.loot_spots.push(LootSpot { x, y, z, kind: LootSpotKind::Outdoor });
     }
     map
 }
@@ -541,6 +625,73 @@ mod tests {
         assert_eq!(m.loot_spots.len(), 12 * 3 + 8 * 5 + 4 * 8 + OUTDOOR_LOOT_COUNT);
         // 中心に大型建物がある
         assert!(m.buildings.iter().any(|b| b.tier == BuildingTier::Large && b.cx == 0.0 && b.cz == 0.0));
+    }
+
+    // generate は島（Island）の generate_kind と同じ結果になる
+    #[test]
+    fn map_generate_is_island_kind() {
+        let a = generate(9);
+        let b = generate_kind(9, MapKind::Island);
+        assert_eq!(a.kind, MapKind::Island);
+        assert!(a.ring.is_none());
+        assert_eq!(a.heights, b.heights);
+        assert_eq!(a.buildings, b.buildings);
+        assert_eq!(a.trees, b.trees);
+        assert_eq!(a.rocks, b.rocks);
+        assert_eq!(a.loot_spots, b.loot_spots);
+    }
+
+    // 環状道路は同じ seed と種類で同じ結果になる
+    #[test]
+    fn ring_map_same_seed_same_result() {
+        let a = generate_kind(7, MapKind::Ring);
+        let b = generate_kind(7, MapKind::Ring);
+        assert_eq!(a.kind, MapKind::Ring);
+        assert_eq!(a.heights, b.heights);
+        assert_eq!(a.ring, b.ring);
+        assert_eq!(a.loot_spots, b.loot_spots);
+    }
+
+    // 環状道路の車と武器の置き場所は ring_map::layout(seed) と一致する
+    #[test]
+    fn ring_map_matches_layout() {
+        for seed in [7u64, 1234] {
+            let m = generate_kind(seed, MapKind::Ring);
+            let l = ring_map::layout(seed);
+            assert_eq!(m.ring.as_ref(), Some(&l));
+        }
+    }
+
+    // 環状道路には建物・木・岩が無い
+    #[test]
+    fn ring_map_has_no_structures() {
+        let m = generate_kind(7, MapKind::Ring);
+        assert!(m.buildings.is_empty());
+        assert!(m.trees.is_empty());
+        assert!(m.rocks.is_empty());
+    }
+
+    // 環状道路の拾得スポットは、武器の置き場所と同じ位置の屋外スポットになる
+    #[test]
+    fn ring_map_loot_matches_weapon_spots() {
+        let m = generate_kind(7, MapKind::Ring);
+        let l = ring_map::layout(7);
+        assert_eq!(m.loot_spots.len(), ring_map::WEAPON_SPOT_COUNT);
+        for (s, &(x, z)) in m.loot_spots.iter().zip(l.weapon_spots.iter()) {
+            assert_eq!(s.kind, LootSpotKind::Outdoor);
+            assert_eq!((s.x, s.z), (x, z));
+            assert_eq!(s.y, m.height_at(x, z));
+        }
+    }
+
+    // 島と環状道路は違う地形の種類になる（同じ seed でも建物の有無が違う）
+    #[test]
+    fn island_and_ring_differ() {
+        let island = generate_kind(3, MapKind::Island);
+        let ring = generate_kind(3, MapKind::Ring);
+        assert_ne!(island.buildings.len(), ring.buildings.len());
+        assert!(island.ring.is_none());
+        assert!(ring.ring.is_some());
     }
 
     // 生成時間（リリースビルドで 100ms 以下）
