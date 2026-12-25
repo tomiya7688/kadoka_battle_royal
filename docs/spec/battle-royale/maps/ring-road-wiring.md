@@ -88,6 +88,7 @@
 
 ### 段階1: 地形の生成を `Map` に入れる（br_core のみ）
 
+- 状態: 実装済み（0632ba0a6d9986c8c9e967dd85504868246fca5c）
 - 作業: `map.rs` に `MapKind` と `generate_kind(seed, kind)` を追加します。`Ring` では `ring_map::layout(seed)` の結果を `Map.ring` に入れ、建物・木・岩を空にします。`generate(seed)` は `Island` の別名にします。
 - 完了条件:
   - `Island` の出力が変わらないこと（既存の `map_same_seed_same_result` などが緑）。
