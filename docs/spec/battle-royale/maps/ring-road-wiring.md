@@ -115,6 +115,10 @@
 
 ### 段階3: Godot の表示と入口（br_gdext と scripts）
 
+- 状態: 未実装（未実装のため。br_core には段階3の作業がなく、残りは br_gdext と scripts の Godot 側です）。理由は次のとおりです。
+  - 表示の数値（道路幅 16m、車の間隔、中央部の扱い）は 5章で未決のため、描画の仕様を確定できません（推測で埋めません）。
+  - 完了条件と検証コマンドは Godot の headless 試験（`GODOT_BIN`、`tools/run_tests.sh`）が必要です。この作業の検証環境（`GODOT_BIN` 未設定、ディスク空き約 1.8G）では実行できないため、未検証の GDScript と gdext の変更は入れません。
+  - 段階3の着手には、5章の数値の確定と Godot 試験環境の用意が必要です。
 - 作業:
   - `start_offline` と `map_bridge.generate` に種類の引数を足します。
   - `map_view.gd` と `minimap.gd` で、道路の帯と車・武器の位置を描画します。
