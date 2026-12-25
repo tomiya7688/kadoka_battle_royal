@@ -228,6 +228,32 @@ pub struct BotInput {
     pub pickup: Option<u32>,
 }
 
+/*
+{
+  "責務": { "EntryStyle": "試合への入り方（中入り＝建物の中心へ、外入り＝外縁から入る）" },
+  "補足": ["既定の対応は preferred_entry を参照（攻撃的は中入り、慎重は外入り、バランスは乱数）"]
+}
+*/
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryStyle {
+    Inside,
+    Outside,
+}
+
+/*
+{
+  "責務": { "Objective": "ボットが今やろうとしている目的（判断の大枠）" },
+  "補足": ["判定は objective を参照。Survive と Fight は同時に成立しない（敵の有無で排他）"]
+}
+*/
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Objective {
+    Loot,
+    Position,
+    Fight,
+    Survive,
+}
+
 /// 視界（通常）。
 const SIGHT: f32 = 70.0;
 /// 視界（スナイパー所持）。
@@ -272,6 +298,100 @@ fn dir_to(from: [f32; 3], to: [f32; 2]) -> [f32; 2] {
 
 /*
 {
+  "責務": { "nearest_visible_enemy": "視認できる最も近い敵を1体選ぶ（距離・視野角・視線で判定）" },
+  "処理": [
+    "1 視界距離（スナイパー所持は長い）の外の敵を除外",
+    "2 視野角（前方110度）の外の敵を除外",
+    "3 視線が遮られる敵を除外",
+    "4 残りのうち最も近い敵を選ぶ"
+  ],
+  "引数": { "view": "判断に必要な入力一式" },
+  "戻り値": { "target": "選んだ敵と距離。視認できる敵がいなければ None" },
+  "副作用": { "なし": "読み取りのみ" }
+}
+*/
+/// 視認できる最も近い敵を選ぶ。
+fn nearest_visible_enemy<'a>(view: &BotView<'a>) -> Option<(&'a EnemyView, f32)> {
+    let me = &view.me;
+    let sight = if me.has_sniper { SIGHT_SNIPER } else { SIGHT };
+    let mut target: Option<(&EnemyView, f32)> = None;
+    for e in view.enemies {
+        let d = dist2d(me.pos, e.pos);
+        if d > sight {
+            continue;
+        }
+        let ang = norm_angle(libm::atan2f(e.pos[0] - me.pos[0], e.pos[2] - me.pos[2]) - me.yaw);
+        if ang.abs() > HALF_FOV {
+            continue;
+        }
+        if let Some((_, bd)) = target {
+            if d >= bd {
+                continue;
+            }
+        }
+        if view.terrain.line_of_sight(me.pos, e.pos) {
+            target = Some((e, d));
+        }
+    }
+    target
+}
+
+/*
+{
+  "責務": { "preferred_entry": "性格ごとの既定の入り方を返す（バランスは乱数で半々）" },
+  "処理": ["攻撃的は中入り", "慎重は外入り", "バランスは乱数の偶奇で中入りか外入りを選ぶ"],
+  "引数": { "personality": "性格", "rng": "ボット用の乱数" },
+  "戻り値": { "style": "入り方（中入り Inside / 外入り Outside）" },
+  "副作用": { "rng": "バランスの時だけ1回進む" }
+}
+*/
+/// 既定の入り方を返す。
+pub fn preferred_entry(personality: Personality, rng: &mut DetRng) -> EntryStyle {
+    match personality {
+        Personality::Aggressive => EntryStyle::Inside,
+        Personality::Cautious => EntryStyle::Outside,
+        Personality::Balanced => {
+            if rng.next_u32().is_multiple_of(2) {
+                EntryStyle::Inside
+            } else {
+                EntryStyle::Outside
+            }
+        }
+    }
+}
+
+/*
+{
+  "責務": { "objective": "ボットの現在の目的を判定する純粋関数（判断の大枠を決める）" },
+  "処理": [
+    "1 武器を持っていなければ Loot",
+    "2 HPが回復開始値以下で、視認できる敵がいなければ Survive",
+    "3 視認できる敵がいれば Fight",
+    "4 それ以外は Position（安置の内側へ寄る）"
+  ],
+  "引数": { "view": "判断に必要な入力一式" },
+  "戻り値": { "objective": "現在の目的" },
+  "副作用": { "なし": "読み取りのみ" },
+  "補足": ["Position は残りの場合の受け皿。安置の位置は既存の storm（next_center / next_radius）を前提にする"]
+}
+*/
+/// ボットの目的を判定する（純粋関数）。
+pub fn objective(view: &BotView) -> Objective {
+    if !view.me.has_weapon {
+        return Objective::Loot;
+    }
+    let sees_enemy = nearest_visible_enemy(view).is_some();
+    if view.me.hp <= view.profile.heal_threshold() && !sees_enemy {
+        return Objective::Survive;
+    }
+    if sees_enemy {
+        return Objective::Fight;
+    }
+    Objective::Position
+}
+
+/*
+{
   "責務": { "decide": "ボット1体の1回分の判断を行い入力を返す純粋関数" },
   "処理": [
     "1 ストーム（継続ダメージ中、または段階4以降で次の安全地帯の外）なら安全地帯へ最優先で移動",
@@ -310,26 +430,7 @@ pub fn decide(view: &BotView, rng: &mut DetRng) -> BotInput {
     }
 
     // 視認できる最も近い敵を選ぶ（距離・視野角・視線）
-    let sight = if me.has_sniper { SIGHT_SNIPER } else { SIGHT };
-    let mut target: Option<(&EnemyView, f32)> = None;
-    for e in view.enemies {
-        let d = dist2d(me.pos, e.pos);
-        if d > sight {
-            continue;
-        }
-        let ang = norm_angle(libm::atan2f(e.pos[0] - me.pos[0], e.pos[2] - me.pos[2]) - me.yaw);
-        if ang.abs() > HALF_FOV {
-            continue;
-        }
-        if let Some((_, bd)) = target {
-            if d >= bd {
-                continue;
-            }
-        }
-        if view.terrain.line_of_sight(me.pos, e.pos) {
-            target = Some((e, d));
-        }
-    }
+    let target = nearest_visible_enemy(view);
 
     // 2 回復（近くに敵がいない時）
     if target.is_none() && me.hp <= p.heal_threshold() && me.hp < HP_MAX && me.heal_items > 0 {
@@ -627,6 +728,102 @@ mod tests {
         let a = run(&p, m, &[enemy(100)], &[], storm(), &Open);
         let b = run(&p, m, &[enemy(100)], &[], storm(), &Open);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn bot_preferred_entry_by_personality() {
+        let mut rng = DetRng::from_seed(1);
+        assert_eq!(
+            preferred_entry(Personality::Aggressive, &mut rng),
+            EntryStyle::Inside
+        );
+        assert_eq!(
+            preferred_entry(Personality::Cautious, &mut rng),
+            EntryStyle::Outside
+        );
+    }
+
+    #[test]
+    fn bot_balanced_entry_both_styles_same_seed() {
+        // 同じ seed なら同じ列になり、バランスは中入りと外入りの両方が出る
+        let draw = |seed: u64| {
+            let mut rng = DetRng::from_seed(seed);
+            (0..64)
+                .map(|_| preferred_entry(Personality::Balanced, &mut rng))
+                .collect::<Vec<_>>()
+        };
+        let a = draw(11);
+        assert_eq!(a, draw(11));
+        assert!(a.contains(&EntryStyle::Inside) && a.contains(&EntryStyle::Outside));
+    }
+
+    #[test]
+    fn bot_objective_loot_without_weapon() {
+        let mut m = me([0.0, 0.0, 0.0]);
+        m.has_weapon = false;
+        let v = BotView {
+            profile: &prof(Personality::Balanced),
+            me: m,
+            enemies: &[],
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Loot);
+    }
+
+    #[test]
+    fn bot_objective_survive_low_hp_without_enemy() {
+        let p = prof(Personality::Balanced);
+        let mut m = me([0.0, 0.0, 0.0]);
+        m.hp = 50.0;
+        let v = BotView {
+            profile: &p,
+            me: m,
+            enemies: &[],
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Survive);
+        m.hp = 51.0;
+        let v = BotView {
+            profile: &p,
+            me: m,
+            enemies: &[],
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Position);
+    }
+
+    #[test]
+    fn bot_objective_fight_with_enemy() {
+        let p = prof(Personality::Balanced);
+        let e = [enemy(100)];
+        let m = me([0.0, 0.0, 0.0]);
+        let v = BotView {
+            profile: &p,
+            me: m,
+            enemies: &e,
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Fight);
+        // 低HPでも敵が見えていれば Survive ではなく Fight
+        let mut low = m;
+        low.hp = 20.0;
+        let v = BotView {
+            profile: &p,
+            me: low,
+            enemies: &e,
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Fight);
     }
 
     #[test]
