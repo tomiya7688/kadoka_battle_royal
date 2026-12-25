@@ -18,7 +18,8 @@
 | [tasks.md](spec/battle-royale/tasks.md) | 実装の作業単位、担当ファイル、完了条件、検証コマンド |
 | [operations.md](spec/battle-royale/operations.md) | 運営者向けの手順（鍵・設定・起動・トークン・ポート・トラブル対応） |
 | [performance.md](spec/battle-royale/performance.md) | 性能の測定結果と、design.md 9.2 の目標との比較 |
-| [maps.md](spec/battle-royale/maps.md) | マップ案（Issue #32〜#40）の比較と、実装の順番 |
+| [maps.md](spec/battle-royale/maps.md) | マップ案（Issue #32〜#47）の比較と、実装の順番 |
+| [ai.md](spec/battle-royale/ai.md) | CPU（ボット）の AI 設計の索引（Issue #50〜#68 の階層と実装順） |
 
 ## 2. テンプレート
 
