@@ -364,7 +364,7 @@ pub fn preferred_entry(personality: Personality, rng: &mut DetRng) -> EntryStyle
 {
   "責務": { "objective": "ボットの現在の目的を判定する純粋関数（判断の大枠を決める）" },
   "処理": [
-    "1 武器を持っていなければ Loot",
+    "1 武器を持っていない、または防具を持っていない（armor <= 0.0）なら Loot",
     "2 HPが回復開始値以下で、視認できる敵がいなければ Survive",
     "3 視認できる敵がいれば Fight",
     "4 それ以外は Position（安置の内側へ寄る）"
@@ -377,7 +377,7 @@ pub fn preferred_entry(personality: Personality, rng: &mut DetRng) -> EntryStyle
 */
 /// ボットの目的を判定する（純粋関数）。
 pub fn objective(view: &BotView) -> Objective {
-    if !view.me.has_weapon {
+    if !view.me.has_weapon || view.me.armor <= 0.0 {
         return Objective::Loot;
     }
     let sees_enemy = nearest_visible_enemy(view).is_some();
@@ -761,6 +761,22 @@ mod tests {
     fn bot_objective_loot_without_weapon() {
         let mut m = me([0.0, 0.0, 0.0]);
         m.has_weapon = false;
+        let v = BotView {
+            profile: &prof(Personality::Balanced),
+            me: m,
+            enemies: &[],
+            loot: &[],
+            storm: storm(),
+            terrain: &Open,
+        };
+        assert_eq!(objective(&v), Objective::Loot);
+    }
+
+    #[test]
+    fn bot_objective_loot_without_armor() {
+        let mut m = me([0.0, 0.0, 0.0]);
+        m.has_weapon = true;
+        m.armor = 0.0;
         let v = BotView {
             profile: &prof(Personality::Balanced),
             me: m,
