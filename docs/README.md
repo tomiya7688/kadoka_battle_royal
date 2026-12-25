@@ -2,7 +2,7 @@
 
 - 目的: 設計書の入口として、機能ごとの親ページと、文書テンプレートへの案内をまとめます。
 - 状態: 草案
-- 最終確認日: 2026-12-20
+- 最終確認日: 2026-12-25
 
 この目次は、`docs/` 以下の設計書へ辿るための入口です。機能ごとに親ページを持ち、親ページから要件・ゲーム設計・技術設計・作業一覧へ進みます。文書の書き方は、テンプレート（[docs/templates/spec-driven/README.md](templates/spec-driven/README.md)）に従います。
 
@@ -20,6 +20,7 @@
 | [performance.md](spec/battle-royale/performance.md) | 性能の測定結果と、design.md 9.2 の目標との比較 |
 | [maps.md](spec/battle-royale/maps.md) | マップ案（Issue #32〜#47）の比較と、実装の順番 |
 | [ai.md](spec/battle-royale/ai.md) | CPU（ボット）の AI 設計の索引（Issue #50〜#68 の階層と実装順） |
+| [map-editor.md](spec/battle-royale/map-editor.md) | 開発者用マップエディターと、マップデータの形式 |
 
 ## 2. テンプレート
 
