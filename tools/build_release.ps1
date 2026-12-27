@@ -5,6 +5,7 @@
 #   BR_SIGN_PFX_PATH      Authenticode 署名に使う .pfx の場所。
 #   BR_SIGN_PFX_PASSWORD  .pfx のパスワード。BR_SIGN_PFX_PATH と同時に必要。
 #   BR_TIMESTAMP_URL      RFC 3161 タイムスタンプサーバー。未指定なら http://timestamp.digicert.com。
+#   BR_RELEASE            "1" なら正式ビルド。署名が無いときは未署名で作らず非0で終了する（release.yml が設定）。
 # 署名が失敗したら非0で終了し、未署名の成果物を残さない。
 # 鍵・証明書・パスワードはリポジトリに置かず、環境変数からだけ読む。
 
@@ -178,6 +179,11 @@ try {
         $signed = $true
     }
     else {
+        # 正式ビルド（BR_RELEASE=1。release.yml が設定）では未署名を許さず、例外で非0終了する
+        if ($env:BR_RELEASE -eq '1') {
+            throw '正式ビルド（BR_RELEASE=1）では署名が必須です。BR_SIGN_PFX_PATH を指定してください。'
+        }
+        # 開発モードでは警告だけ出し、未署名の zip を作る
         Write-Warning '署名しません（BR_SIGN_PFX_PATH 未設定）。この zip は未署名です。'
     }
 

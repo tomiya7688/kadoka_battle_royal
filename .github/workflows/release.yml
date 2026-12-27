@@ -164,6 +164,7 @@ jobs:
         env:
           BR_SIGN_PFX_PASSWORD: ${{ secrets.BR_SIGN_PFX_PASSWORD }}
           BR_TIMESTAMP_URL: ${{ vars.BR_TIMESTAMP_URL }}
+          BR_RELEASE: '1'
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1
 
       - name: 署名とタイムスタンプを検証する（zip を一時領域に展開して、中の exe と dll を確認）
