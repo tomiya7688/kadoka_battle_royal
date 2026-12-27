@@ -76,7 +76,7 @@ func test_offline_match_reaches_result_screen() -> void:
 	# 結果画面の表示欄は _ready で作られるため、ここで直接呼んで組み立てる
 	flow._result_view._ready()
 	var world = ClassDB.instantiate(WORLD_CLASS)
-	world.call("start_offline", TEST_SEED)
+	world.call("start_offline", TEST_SEED, 0)
 	flow.set_source(world, "offline")
 	flow.start_match()
 

@@ -27,6 +27,14 @@ const SEGMENTS := 64
 const SELF_DOT_RADIUS := 4.0
 # 島の枠線の線幅（px）
 const ISLAND_OUTLINE_WIDTH := 2.0
+# 環状道路の武器の置き場所を示す点の半径（px）
+const WEAPON_DOT_RADIUS := 2.0
+# 環状道路の道路の帯の色
+const ROAD_BAND_COLOR := Color(0.5, 0.5, 0.5, 0.6)
+# 環状道路の車の色
+const CAR_DOT_COLOR := Color(0.9, 0.4, 0.4)
+# 環状道路の武器の置き場所の色
+const WEAPON_DOT_COLOR := Color(1.0, 0.8, 0.2)
 
 # 島の枠の半辺（m）
 var island_radius := 400.0
@@ -42,6 +50,16 @@ var next_radius := 400.0
 var self_pos := Vector2.ZERO
 # 自分の向き（ラジアン・0 は前方）
 var self_yaw := 0.0
+# 環状道路の中心線の半径（m）。0 なら環状道路が無い（島）
+var ring_radius := 0.0
+# 環状道路の道路の幅（m）
+var ring_road_width := 0.0
+# 環状道路の車の半径（m）
+var ring_car_radius := 0.0
+# 環状道路の車の位置（x, z の m）
+var ring_cars := PackedVector2Array()
+# 環状道路の武器の置き場所（x, z の m）
+var ring_weapons := PackedVector2Array()
 
 # {
 #   "責務": { "apply_state": "自分の状態と円の情報を辞書から更新する" },
@@ -69,6 +87,46 @@ func apply_state(state: Dictionary) -> void:
 	island_radius = float(state.get("island_radius", island_radius))
 	if is_inside_tree():
 		queue_redraw()
+
+# {
+#   "責務": { "set_ring": "BrMap.ring_layout の辞書から環状道路の道路の帯・車・武器の置き場所を保持する" },
+#   "処理": [
+#     "辞書が空なら環状道路を消す（島の試合）",
+#     "半径・道路の幅・車の半径を読む",
+#     "車と武器の位置の (x, z) を読み、再描画を予約する"
+#   ],
+#   "引数": { "ring": "BrMap.ring_layout の辞書（radius・road_width・car_radius・cars・weapon_spots）。空なら島" },
+#   "戻り値": [],
+#   "副作用": { "表示値": "環状道路の値を更新し、画面に入っていれば再描画を予約する" },
+#   "補足": ["cars と weapon_spots は (x, y, z) の並びで、描画には x と z だけを使う"]
+# }
+func set_ring(ring: Dictionary) -> void:
+	if ring.is_empty():
+		ring_radius = 0.0
+		ring_road_width = 0.0
+		ring_car_radius = 0.0
+		ring_cars = PackedVector2Array()
+		ring_weapons = PackedVector2Array()
+	else:
+		ring_radius = float(ring["radius"])
+		ring_road_width = float(ring["road_width"])
+		ring_car_radius = float(ring["car_radius"])
+		ring_cars = _to_xz(ring["cars"])
+		ring_weapons = _to_xz(ring["weapon_spots"])
+	if is_inside_tree():
+		queue_redraw()
+
+# {
+#   "責務": { "_to_xz": "(x, y, z) の 3D 点の並びから (x, z) の並びを作る（純粋計算）" },
+#   "引数": { "points": "Vector3 の配列（PackedVector3Array）" },
+#   "戻り値": { "xz": "各点の x と z を並べた PackedVector2Array" },
+#   "副作用": {}
+# }
+static func _to_xz(points: PackedVector3Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for p in points:
+		out.append(Vector2(p.x, p.z))
+	return out
 
 # {
 #   "責務": { "circle_points": "中心と半径から、円周上の点の列を作る" },
@@ -190,6 +248,16 @@ func _draw() -> void:
 	# 次の安全地帯
 	var next_px := world_to_minimap(next_center, island_radius, map_size)
 	_draw_ring(next_px, next_radius * scale, Color(0.4, 0.8, 1.0))
+
+	# 環状道路（島では半径 0 なので描かない）
+	if ring_radius > 0.0:
+		var center_px := world_to_minimap(Vector2.ZERO, island_radius, map_size)
+		# 道路の帯は中心線の円を道路の幅で太くした線にする（幅も px に直す）
+		draw_arc(center_px, ring_radius * scale, 0.0, TAU, SEGMENTS, ROAD_BAND_COLOR, ring_road_width * scale)
+		for car in ring_cars:
+			draw_circle(world_to_minimap(car, island_radius, map_size), ring_car_radius * scale, CAR_DOT_COLOR)
+		for spot in ring_weapons:
+			draw_circle(world_to_minimap(spot, island_radius, map_size), WEAPON_DOT_RADIUS, WEAPON_DOT_COLOR)
 
 	# 自分の位置と向き
 	var self_px := world_to_minimap(self_pos, island_radius, map_size)
