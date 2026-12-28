@@ -14,7 +14,7 @@ use renet::{ChannelConfig, ConnectionConfig, RenetClient, SendType};
 use renet_netcode::{ClientAuthentication, ConnectToken, NetcodeClientTransport};
 
 use br_core::loot::LootItem;
-use br_core::map;
+use br_core::map::{self, MapKind};
 use br_core::movement::{self, MoveInput, MoveState, MoveWorld, Vec3 as MoveVec};
 use br_core::protocol::{
     self, Buttons, Channel, ClientMessage, InputFrame, JoinAck, MatchPhase, PlacementRow, PlayerState, ServerMessage,
@@ -862,21 +862,22 @@ fn phase_index(phase: MatchPhase) -> i64 {
 
 /*
 {
-  "責務": { "initial_loot_from_seed": "JoinAck の map_seed から、試合開始時の拾得物の一覧を作る" },
+  "責務": { "initial_loot_from_seed": "JoinAck の map_seed と地形の種類から、試合開始時の拾得物の一覧を作る" },
   "処理": [
     "map_seed が無ければ（参加前は）空の一覧を返す",
-    "map_seed からマップを生成し、initial_loot_for で拾得物を配置する（BrWorld::new と同じ手順）"
+    "map_seed と kind からマップを生成し、initial_loot_for で拾得物を配置する（World::new_with_kind と同じ手順）"
   ],
-  "引数": { "map_seed": "JoinAck の map_seed。参加前は None" },
+  "引数": { "map_seed": "JoinAck の map_seed。参加前は None", "kind": "JoinAck の map_kind。島か環状道路か" },
   "戻り値": { "items": "拾得物の一覧（id の順）。参加前は空" },
   "副作用": { "なし": "乱数は initial_loot_for が派生させた DetRng だけを使う" }
 }
 */
-pub fn initial_loot_from_seed(map_seed: Option<u64>) -> Vec<LootItem> {
+pub fn initial_loot_from_seed(map_seed: Option<u64>, kind: MapKind) -> Vec<LootItem> {
     match map_seed {
         None => Vec::new(),
         Some(seed) => {
-            let generated = map::generate(seed);
+            // 種類を含めて地形を作る（島の既定の結果は従来の map::generate と同じ）
+            let generated = map::generate_kind(seed, kind);
             initial_loot_for(seed, &generated)
         }
     }
@@ -908,6 +909,7 @@ struct Link {
     "events": "受信したイベント（take_events で取り出す）",
     "join": "参加応答。受理されるまで None",
     "map_seed": "JoinAck の map_seed。拾得の一覧を作る種。受理されるまで None",
+    "map_kind": "JoinAck の地形の種類。拾得の一覧を作るときに使う（既定は Island）",
     "clock_secs": "poll で積み上げた経過秒（受信時刻に使う）",
     "last_yaw_deg・last_pitch_deg": "最後に送った視点（度）",
     "last_error": "最後の切断理由・エラーの説明",
@@ -937,6 +939,8 @@ pub struct BrNetClient {
     join: Option<JoinAck>,
     /// JoinAck の map_seed。拾得の一覧を作る種。受理されるまで None。
     map_seed: Option<u64>,
+    /// JoinAck の地形の種類。受理されるまでは既定の Island。
+    map_kind: MapKind,
     /// poll で積み上げた経過秒。
     clock_secs: f64,
     /// 最後に送った視点の向き（度）。
@@ -970,6 +974,7 @@ impl IRefCounted for BrNetClient {
             events: VecDeque::new(),
             join: None,
             map_seed: None,
+            map_kind: MapKind::Island,
             clock_secs: 0.0,
             last_yaw_deg: 0.0,
             last_pitch_deg: 0.0,
@@ -1009,6 +1014,7 @@ impl BrNetClient {
                 self.events.clear();
                 self.join = None;
                 self.map_seed = None;
+                self.map_kind = MapKind::Island;
                 self.last_error.clear();
                 true
             }
@@ -1312,7 +1318,7 @@ impl BrNetClient {
     {
       "責務": { "loot_spots": "試合開始時の拾得物の一覧を id・item_id・position の辞書の配列で返す" },
       "処理": [
-        "JoinAck の map_seed から initial_loot_from_seed で一覧を作る",
+        "JoinAck の map_seed と map_kind から initial_loot_from_seed で一覧を作る",
         "各拾得物を BrWorld.loot_spots と同じキーの辞書にする"
       ],
       "戻り値": { "loot_spots": "拾得物の辞書の配列。参加前（JoinAck の前）は空" },
@@ -1323,7 +1329,7 @@ impl BrNetClient {
     #[func]
     fn loot_spots(&self) -> Array<VarDictionary> {
         let mut out = Array::new();
-        for item in initial_loot_from_seed(self.map_seed) {
+        for item in initial_loot_from_seed(self.map_seed, self.map_kind) {
             let mut dict = VarDictionary::new();
             dict.set("id", i64::from(item.id));
             dict.set("item_id", item.kind.id());
@@ -1382,6 +1388,7 @@ impl BrNetClient {
             Ok(ServerMessage::JoinAck(j)) => {
                 self.join = Some(j);
                 self.map_seed = Some(j.map_seed);
+                self.map_kind = j.map_kind;
             }
             Ok(ServerMessage::Snapshot(s)) => self.on_snapshot(s),
             Ok(other) => {
@@ -1690,11 +1697,35 @@ mod tests {
         let seed = 0x5EED_u64;
         let world = br_core::world::World::new(seed, &[1, 2, 3, 4]).expect("試合を作れる");
         let from_world: BTreeSet<u32> = world.loot_view().iter().map(|v| v.id).collect();
-        let from_client: BTreeSet<u32> = initial_loot_from_seed(Some(seed)).iter().map(|l| l.id).collect();
+        let from_client: BTreeSet<u32> = initial_loot_from_seed(Some(seed), MapKind::Island)
+            .iter()
+            .map(|l| l.id)
+            .collect();
         assert!(!from_world.is_empty(), "BrWorld の拾得物が 0 件");
         assert!(!from_client.is_empty(), "一覧が 0 件");
         assert_eq!(from_world, from_client);
-        assert!(initial_loot_from_seed(None).is_empty());
+        assert!(initial_loot_from_seed(None, MapKind::Island).is_empty());
+    }
+
+    /*
+    {
+      "責務": { "拾得の一覧は環状道路でもworldと同じidになる": "環状道路の種類で、クライアントの拾得一覧と World の拾得物の id が一致する" },
+      "処理": ["Ring の World を作り、その拾得物の id と initial_loot_from_seed(Some(seed), Ring) の id を比べる"]
+    }
+    */
+    #[test]
+    fn 拾得の一覧は環状道路でもworldと同じidになる() {
+        use std::collections::BTreeSet;
+        let seed = 0x5EED_u64;
+        let world = br_core::world::World::new_with_kind(seed, MapKind::Ring, &[1, 2, 3, 4])
+            .expect("試合を作れる");
+        let from_world: BTreeSet<u32> = world.loot_view().iter().map(|v| v.id).collect();
+        let from_client: BTreeSet<u32> = initial_loot_from_seed(Some(seed), MapKind::Ring)
+            .iter()
+            .map(|l| l.id)
+            .collect();
+        assert!(!from_world.is_empty(), "BrWorld の拾得物が 0 件");
+        assert_eq!(from_world, from_client);
     }
 
     #[test]

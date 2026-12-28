@@ -1,5 +1,6 @@
 //! 決定性テスト（W3-1）。同じ seed と入力列で state_hash が一致し、ボットだけの試合が勝者で終わることを確かめる。
 
+use br_core::map::MapKind;
 use br_core::world::{PlayerInput, World};
 
 /// 試合の tick 上限（20 分相当）。これを超えても勝者が決まらなければ失敗とする。
@@ -34,6 +35,33 @@ fn same_seed_and_inputs_give_same_hash() {
         b.step(&input);
         if t % 60 == 0 {
             assert_eq!(a.state_hash(), b.state_hash(), "tick {t} で状態がずれた");
+        }
+    }
+    assert_eq!(a.state_hash(), b.state_hash());
+}
+
+/*
+{
+  "責務": { "ring_same_seed_and_inputs_give_same_hash": "環状道路の試合も、同じ seed と入力列なら毎 tick の state_hash が一致する" },
+  "処理": ["同じ seed と種類で 2 試合を作り、同じ入力を 600 tick 与えて 60 tick ごとに state_hash を比べる"],
+  "副作用": { "なし": "試合を 2 つ作って進めるだけ" }
+}
+*/
+#[test]
+/// 環状道路の試合も、同じ seed と同じ入力列なら毎 tick の state_hash が一致する。
+fn ring_same_seed_and_inputs_give_same_hash() {
+    let mut a = World::new_with_kind(7, MapKind::Ring, &bot_ids()).expect("試合の作成に失敗");
+    let mut b = World::new_with_kind(7, MapKind::Ring, &bot_ids()).expect("試合の作成に失敗");
+    for t in 0..600u64 {
+        let input = scripted_input(t);
+        a.step(&input);
+        b.step(&input);
+        if t % 60 == 0 {
+            assert_eq!(
+                a.state_hash(),
+                b.state_hash(),
+                "環状道路の tick {t} で状態がずれた"
+            );
         }
     }
     assert_eq!(a.state_hash(), b.state_hash());

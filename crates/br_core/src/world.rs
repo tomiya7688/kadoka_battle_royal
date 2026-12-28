@@ -14,7 +14,7 @@ use crate::loot::{
     can_pick_up, generate_loot, AmmoKind, ArmorKind, BuildingSpots, BuildingTier as LootTier,
     HealKind, ItemKind, LootItem, WeaponKind as LootWeapon,
 };
-use crate::map::{self, Aabb, BuildingTier as MapTier, LootSpotKind, Map};
+use crate::map::{self, Aabb, BuildingTier as MapTier, LootSpotKind, Map, MapKind};
 use crate::match_state::{Elimination, MatchError, MatchPhase, MatchState};
 use crate::movement::{
     self, MoveInput, MoveMode, MoveState, MoveWorld, Vec3, PLAYER_HEIGHT, PLAYER_RADIUS,
@@ -40,6 +40,10 @@ const LOOT_VIEW_RANGE: f32 = 60.0;
 const SIGHT: f32 = 70.0;
 /// 視界（スナイパー所持、m）。bot.rs の値と揃える。
 const SIGHT_SNIPER: f32 = 110.0;
+/// 環状道路の固定の車を、障害物の円柱として見たときの半径（m）。未確定の既定値。
+pub const RING_CAR_RADIUS: f32 = 1.5;
+/// 環状道路の固定の車の高さ（m）。未確定の既定値。
+pub const RING_CAR_HEIGHT: f32 = 1.5;
 /// 武器の並び（添字）。弾薬と回復の添字も同じ並び（loot の ALL の順）に揃える。
 const WEAPON_ORDER: [WeaponKind; 4] = [
     WeaponKind::Pistol,
@@ -490,27 +494,43 @@ impl MoveWorld for WorldMove<'_> {
 impl World {
     /*
     {
-      "責務": { "new": "シードと参加者 ID から、降下前の1試合を作る" },
-      "処理": [
-        "MatchState を作り、待機から降下へ遷移する（人数0・ID重複は Err）",
-        "マップを生成し、建物の拾得スポットと屋外のスポットを集めて拾得物を配置する",
-        "ID の昇順に、性格つきのボットと陸地のスポーン位置を割り当てる（全員ボット）",
-        "ストームの計画と、武器・防具・回復の数値を GameConfig から取る"
-      ],
+      "責務": { "new": "シードと参加者 ID から、島の降下前の1試合を作る" },
+      "処理": ["new_with_kind を MapKind::Island で呼ぶ（既存の島の試合と同じ結果）"],
       "引数": { "seed": "試合のシード", "players": "参加者の ID の列" },
       "戻り値": { "world": "降下段階の試合", "error": "参加者が不正なら MatchError" },
       "副作用": { "なし": "乱数は派生させた DetRng だけを使う" }
     }
     */
-    /// シードと参加者 ID から、降下前の1試合を作る。
+    /// シードと参加者 ID から、島の降下前の1試合を作る。
     pub fn new(seed: u64, players: &[u32]) -> Result<Self, MatchError> {
+        Self::new_with_kind(seed, MapKind::Island, players)
+    }
+
+    /*
+    {
+      "責務": { "new_with_kind": "シードと地形の種類と参加者 ID から、降下前の1試合を作る" },
+      "処理": [
+        "MatchState を作り、待機から降下へ遷移する（人数0・ID重複は Err）",
+        "シードと種類からマップを生成し、建物・屋外のスポットを集めて拾得物を配置する（環状道路の武器は屋外のスポット）",
+        "環状道路の車を円柱の障害物として足す（島は車なし）",
+        "ID の昇順に、性格つきのボットと陸地のスポーン位置を割り当てる（全員ボット）",
+        "ストームの計画と、武器・防具・回復の数値を GameConfig から取る"
+      ],
+      "引数": { "seed": "試合のシード", "kind": "地形の種類", "players": "参加者の ID の列" },
+      "戻り値": { "world": "降下段階の試合", "error": "参加者が不正なら MatchError" },
+      "副作用": { "なし": "乱数は派生させた DetRng だけを使う" },
+      "補足": ["同じ seed と kind なら、オフラインとオンラインの初期拾得物は同じになる（initial_loot_for と同じ入口）"]
+    }
+    */
+    /// シードと地形の種類と参加者 ID から、降下前の1試合を作る。
+    pub fn new_with_kind(seed: u64, kind: MapKind, players: &[u32]) -> Result<Self, MatchError> {
         let mut matching = MatchState::new(players)?;
         matching.transition(MatchPhase::Descent)?;
 
         let mut ids: Vec<u32> = players.to_vec();
         ids.sort_unstable();
         let cfg = GameConfig::default();
-        let map = map::generate(seed);
+        let map = map::generate_kind(seed, kind);
 
         let loot = initial_loot_for(seed, &map);
 
@@ -536,6 +556,20 @@ impl World {
                 y_min: r.base,
                 y_max: r.base + r.height,
             });
+        }
+
+        // 環状道路の車は、地面の高さの上に立つ円柱の障害物として足す
+        if let Some(ring) = &map.ring {
+            for &(x, z) in &ring.cars {
+                let base = map.height_at(x, z);
+                trunks.push(Cylinder {
+                    center_x: x,
+                    center_z: z,
+                    radius: RING_CAR_RADIUS,
+                    y_min: base,
+                    y_max: base + RING_CAR_HEIGHT,
+                });
+            }
         }
 
         let mut spawn_rng = DetRng::from_seed(seed).split("spawn");
@@ -1892,6 +1926,50 @@ mod readout_tests {
         assert!((storm_next_shrink_s(t) - (s0.shrink_s * 0.5 + s1.wait_s)).abs() < 1e-3);
         let end: f32 = STORM_STAGES.iter().map(|s| s.wait_s + s.shrink_s).sum();
         assert_eq!(storm_next_shrink_s(end + 1.0), 0.0);
+    }
+
+    /*
+    {
+      "責務": { "new_with_kind_ring": "環状道路の試合は車を円柱の障害物に、武器を屋外の拾得物にする" },
+      "処理": [
+        "車の円柱の中心が ring_map::layout の車と同じ順で並び、建物・木・岩の無い試合になる",
+        "初期拾得物が、同じ seed と種類のマップから initial_loot_for で作ったものと一致する"
+      ],
+      "引数": { "なし": "固定の seed 7 と 3 人の参加者を使う" },
+      "副作用": { "なし": "試合を作って検査するだけ" }
+    }
+    */
+    /// 環状道路の試合の障害物と拾得物が、マップの配置と一致する。
+    #[test]
+    fn new_with_kind_ring_uses_cars_and_outdoor_weapons() {
+        let seed = 7;
+        let ring = World::new_with_kind(seed, MapKind::Ring, &[0, 1, 2]).expect("参加者は有効");
+        let map = map::generate_kind(seed, MapKind::Ring);
+        let layout = map.ring.as_ref().expect("環状道路の配置がある");
+        let centers: Vec<(f32, f32)> = ring
+            .trunks
+            .iter()
+            .map(|c| (c.center_x, c.center_z))
+            .collect();
+        assert_eq!(centers, layout.cars);
+        assert!(ring.walls.is_empty(), "環状道路に建物の壁は無い");
+        assert_eq!(ring.loot, initial_loot_for(seed, &map));
+    }
+
+    /*
+    {
+      "責務": { "new_matches_island": "new は new_with_kind の島と同じ試合を作る" },
+      "処理": ["同じ seed と参加者で、new と new_with_kind(Island) の state_hash と拾得物を比べる"],
+      "副作用": { "なし": "試合を作って比べるだけ" }
+    }
+    */
+    /// new は島の new_with_kind と同じ試合になる。
+    #[test]
+    fn new_matches_new_with_island() {
+        let a = World::new(7, &[0, 1, 2]).expect("参加者は有効");
+        let b = World::new_with_kind(7, MapKind::Island, &[0, 1, 2]).expect("参加者は有効");
+        assert_eq!(a.state_hash(), b.state_hash());
+        assert_eq!(a.loot, b.loot);
     }
 
     /*

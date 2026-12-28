@@ -16,8 +16,10 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+use crate::map::MapKind;
+
 /// 現在のプロトコル版。Join で照合し、異なれば拒否する。
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 /// 1 ルームの最大人数（スナップショットの上限）。
 pub const MAX_PLAYERS: usize = 20;
 /// 表示名の最大文字数。
@@ -281,6 +283,7 @@ impl Join {
     "player_id": "自分のプレイヤー ID",
     "room_id": "割り当てたルームの番号",
     "map_seed": "地形・配置を再現する乱数種",
+    "map_kind": "地形の種類（島か環状道路か）。map_seed と合わせて地形を再現する",
     "start_tick": "試合開始の tick"
   }
 }
@@ -290,6 +293,7 @@ pub struct JoinAck {
     pub player_id: u8,
     pub room_id: u32,
     pub map_seed: u64,
+    pub map_kind: MapKind,
     pub start_tick: u32,
 }
 
@@ -843,7 +847,13 @@ mod tests {
     #[test]
     fn protocol_roundtrip_all_server_messages() {
         let msgs = vec![
-            ServerMessage::JoinAck(JoinAck { player_id: 3, room_id: 9, map_seed: u64::MAX, start_tick: 120 }),
+            ServerMessage::JoinAck(JoinAck {
+                player_id: 3,
+                room_id: 9,
+                map_seed: u64::MAX,
+                map_kind: MapKind::Ring,
+                start_tick: 120,
+            }),
             ServerMessage::Snapshot(full_snapshot()),
             ServerMessage::Hit(HitEvent { attacker: 1, victim: 2, damage: 35, part: BodyPart::Head, dir: 64 }),
             ServerMessage::Kill(KillEvent { killer: 1, victim: 2, placement: 5, weapon: 0 }),
@@ -915,6 +925,59 @@ mod tests {
         assert!(decode_client(&bytes).is_ok());
         let bytes = encode(&ClientMessage::Join(Join { name: "a".into(), protocol_version: 99 })).expect("直列化");
         assert!(matches!(decode_client(&bytes), Err(ProtocolError::VersionMismatch { .. })));
+    }
+
+    /*
+    {
+      "責務": { "join_ack_map_kind_roundtrip": "JoinAck の地形の種類が両方とも直列化と復号で往復する" },
+      "処理": ["Island と Ring の JoinAck を encode し、decode_server で同じ値に戻ることを確かめる"]
+    }
+    */
+    #[test]
+    fn join_ack_map_kind_roundtrip() {
+        for kind in [MapKind::Island, MapKind::Ring] {
+            let ack = JoinAck {
+                player_id: 1,
+                room_id: 2,
+                map_seed: 0xABCD,
+                map_kind: kind,
+                start_tick: 5,
+            };
+            let bytes = encode(&ServerMessage::JoinAck(ack)).expect("直列化");
+            assert_eq!(
+                decode_server(&bytes).expect("復号"),
+                ServerMessage::JoinAck(ack)
+            );
+        }
+    }
+
+    /*
+    {
+      "責務": { "protocol_rejects_old_version": "旧版（1）の Join は VersionMismatch で拒否し、現行版（2）は受理する" },
+      "処理": ["版 1 の Join を復号すると expected 2・got 1 の VersionMismatch になることを確かめる", "現行版の Join は受理されることを確かめる"]
+    }
+    */
+    #[test]
+    fn protocol_rejects_old_version() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        let old = ClientMessage::Join(Join {
+            name: "a".into(),
+            protocol_version: 1,
+        });
+        let old = encode(&old).expect("直列化");
+        assert_eq!(
+            decode_client(&old),
+            Err(ProtocolError::VersionMismatch {
+                expected: 2,
+                got: 1
+            })
+        );
+        let now = ClientMessage::Join(Join {
+            name: "a".into(),
+            protocol_version: PROTOCOL_VERSION,
+        });
+        let now = encode(&now).expect("直列化");
+        assert!(decode_client(&now).is_ok());
     }
 
     #[test]
