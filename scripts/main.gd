@@ -16,7 +16,8 @@
 #     "起動引数を読む（--offline、--connect=、--token-file=、--name=、--server は無視して報告）。engine 側と -- の後ろの両方を読む",
 #     "GameSource の種類を決める",
 #     "game.tscn を読み込み、GameFlow に GameSource を渡して試合を始める",
-#     "online は接続し、参加が受理されてから試合を始める。失敗したら画面にエラーを出し、試合を始めない"
+#     "online は接続し、参加が受理されてから試合を始める。失敗したら画面にエラーを出し、試合を始めない",
+#     "offline は地形（MapView）とミニマップを、試合の seed と地形の種類で GameFlow の set_map から作る（online は地形の seed が取れないため作らない）"
 #   ],
 #   "補足": [
 #     "開始画面（menu.tscn、W3-8）は未実装。引数が無い時は暫定でオフライン開始する",
@@ -133,7 +134,7 @@ func _parse_args(args: PackedStringArray) -> void:
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "子ノード": "試合の画面を追加する", "_waiting_join": "online で接続を始めたら真にする" },
+#   "副作用": { "子ノード": "試合の画面（地形・ミニマップを含む）を追加する", "_waiting_join": "online で接続を始めたら真にする" },
 #   "エラー": { "読み込み失敗": "game.tscn を読めない場合は表示して戻る", "online の失敗": "BrNetClient の作成・接続の開始に失敗したら画面に出し、試合を始めない" }
 # }
 func _start_game() -> void:
@@ -160,6 +161,8 @@ func _start_game() -> void:
 	if _mode == "online":
 		_connect_online()
 		return
+	# オフラインは試合と同じ seed・地形の種類で地形とミニマップを作る（online は seed が取れないため作らない）
+	_flow.set_map(OFFLINE_SEED, _map_kind_code)
 	_flow.start_match()
 
 # {
@@ -199,7 +202,8 @@ func make_source(mode: String, seed_value: int = OFFLINE_SEED, kind_code: int = 
 #     "_mode が offline でなければ何もしない（オンラインの再戦は未対応）",
 #     "再戦の回数を1つ増やし、OFFLINE_SEED にその回数を足した seed を作る（毎回違う配置になる）",
 #     "make_source で新しい BrWorld を作り、_source に入れ替える",
-#     "_flow に新しい source を set_source で渡し直し、start_match で降下から始める"
+#     "_flow に新しい source を set_source で渡し直し、新しい seed の地形を set_map で作り直す",
+#     "start_match で降下から始める"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
@@ -221,6 +225,8 @@ func _on_rematch_requested() -> void:
 		return
 	# 新しい source を渡し直し、降下の段階から始める
 	_flow.set_source(_source, _mode)
+	# 新しい seed の地形に作り直す（試合と同じ seed）
+	_flow.set_map(seed_value, _map_kind_code)
 	_flow.start_match()
 
 # {
