@@ -148,6 +148,7 @@ macOS の配布を始めるときは、Developer ID 署名、notarization、Gate
 - 異常系: 署名の前提の欠如（release.yml 58–71、139–151、216–229）と、署名の失敗（build_release.sh の `set -eu`）で、配布されない構成です。実際の失敗は未確認です。
 - 性能・セキュリティ: 秘密情報はシークレットと一時領域だけで扱います（C5）。鍵を環境 release に置く場合、必須レビュワーの設定を推奨しています（release.yml 27 行）。
 - 完了条件: D1–D7 を参照してください。
+- 利用者向けの検証: リリースの配布物を取得したら、`sha256sum -c SHA256SUMS` で SHA256 を確認し、`gpg --verify SHA256SUMS.asc SHA256SUMS` で署名を確認します（作者の公開鍵の指紋は、別の経路で事前に確認してください）。出所は `gh attestation verify <配布物> -R <owner>/<repo>` で確認できます。release.yml の「配布物の artifact attestation を検証する」ステップは、公開前に同じ確認を行い、失敗した場合は公開しません。
 
 ## 関連資料
 

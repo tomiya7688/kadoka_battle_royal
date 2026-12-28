@@ -282,6 +282,14 @@ jobs:
             dist/br-windows-x64.zip
             dist/SHA256SUMS
 
+      - name: 配布物の artifact attestation を検証する（失敗したら公開しない）
+        run: |
+          set -eu
+          for f in dist/br-linux-x86_64.tar.gz dist/br-windows-x64.zip dist/SHA256SUMS; do
+              echo "attestation を検証します: $f"
+              gh attestation verify "$f" -R "$GH_REPO" || { echo "attestation の検証に失敗しました: $f" >&2; exit 1; }
+          done
+
       - name: リリース本文を作る（Issue #1 (5) の検証手順は別タスクで README に入れる旨を書く）
         run: |
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
