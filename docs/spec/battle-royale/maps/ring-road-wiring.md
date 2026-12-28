@@ -5,10 +5,11 @@
 - 環状道路（Issue #39）の配置は `ring_map.rs` の純粋関数で作れますが、試合（`World::new` とオンラインの `map_seed` 経路）からはまだ呼ばれていません。
 - 採用案は案A「`Map` に地形の種類を持たせる」です。オフラインとオンラインは既存の `map::generate` と同じ入口を通り、同じ seed と同じ種類から同じ地形を得ます。
 - 接続は3段階で行います。地形の生成（br_core）、試合と通信（world・protocol）、Godot の表示の順に進めます。
+- オンラインの地形は、`BrNetClient.map_info()` で `JoinAck` の `map_seed` と `map_kind` を GDScript へ渡し、参加の受理後に `GameFlow.set_map` で読み込みます（6章）。
 
 - 目的: 環状道路（#39）を試合へ接続する方法を決め、採用案と手順を記録します。
 - 状態: 草案（設計の選定）
-- 最終確認日: 2026-12-25
+- 最終確認日: 2026-12-28
 
 ## 1. 現状
 
@@ -138,7 +139,39 @@ Issue #39 の「未回収・要確認事項」に対応します。数値は `ri
   - 理由: 種類は試合ごとに決まり、クライアントは `map_seed` だけでは地形を再現できないため、参加応答で伝えるのが最も単純です。まだ公開前のため旧版との互換は持たせず、版を上げれば既存の版検査で一律に拒否できるので、追加の分岐は要りません。
 - Issue 本文が参照する `docs/maps/ring-road.md` は、このブランチにはありません。参照する前に、その文書の所在を確認します。
 
-## 6. 関連リンク
+## 6. オンラインの地形の接続
+
+状態: 設計のみで、未実装です。
+
+前提: 段階3の画面への接続（`GameFlow.set_map`、`BrMap.generate(seed, kind)`、`map_kind_from_code`、`MapView.load_map(seed, kind_code)`）は `ccr-ring-screen-wire` ブランチにあります。実装はそのブランチが統合された状態から始めます。
+
+### 6.1 方針
+
+- 取得口は `BrNetClient.map_info() -> Dictionary` の1つにします。seed と種類は常に組で使うため、別々の取得口には分けません。
+  - 参加前（`JoinAck` の受信前）は空の辞書を返します。
+  - 受信後は `{"seed": int, "kind": int}` を返します。
+  - `seed` は `JoinAck.map_seed`（u64）のビット列をそのまま i64 にした値です。`BrMap.generate` が u64 に戻すため、値は変わりません。負の値になることがあるので、GDScript では大小比較や加算をせず、そのまま渡します。
+  - `kind` は `JoinAck.map_kind` の番号（0 は島、1 は環状道路）です。`map_kind_from_code` の逆変換を同じ `map_bridge.rs` に置き、番号の対応を1か所で管理します。
+- `set_map` は、`main.gd` の `_advance_join` が参加の受理（`get_self_state` の `player_id` が 0 以上）を確認した後、`start_match` の前に1回呼びます。`game_flow.gd` は変えません（ファイル冒頭の未接続の記述は更新します）。
+- 旧サーバー: 版が 1 のサーバーは版検査で `Join` を拒否し、`map_kind` を持たない `JoinAck` は復号できません。そのため互換の分岐は追加しません。種類の既定は `Island` で、`BrNetClient` の参加前の初期値と、GDScript が `kind` を読む時の既定値に使います。
+- 通信の形式と `PROTOCOL_VERSION` は変えません。
+- 予測移動（`FlatGround`）に地形や車の衝突を反映する作業は、この節の対象外です。
+
+### 6.2 実装の段階
+
+1. br_gdext: 番号への逆変換と `map_info` を追加します。辞書にする前の値の組み立ては純粋関数にして、Rust の単体試験を付けます。
+2. scripts: `_advance_join` で `map_info` を読み、空でなければ `_flow.set_map(seed, kind)` を呼びます。空の場合は地形を読み込まず、警告を出して試合は始めます。結合の検査用に、`headless_client.gd` が参加の受理後に `map_info` を出力して確かめる処理も足します。
+
+### 6.3 検査
+
+- Rust（`cargo test -p br_gdext`）: 参加前は値が無いこと、`Island` と `Ring` が 0 と 1 になること、`u64::MAX` の seed が i64 を経由して元に戻ること。
+- Godot headless（`bash tools/run_tests.sh`）:
+  - 未接続の `BrNetClient.map_info()` が空の辞書であること。
+  - 接続状態・参加 ID・`map_info` を返す代役の source と flow を使い、`_advance_join` が `set_map` を `start_match` より先に、受け取った値で1回呼ぶこと。
+- 結合（`bash tests/integration/two_process.sh`）: `headless_client.gd` で、参加の受理後の `map_info` に `seed` と `kind` があることを確かめます。サーバーの既定は `Island` のため、`Ring` の値の受け渡しは上の2つの試験で確かめます。
+- 道路と車が画面に出ることの目視は、headless では確かめられないため別に行います。
+
+## 7. 関連リンク
 
 - [maps.md](../maps.md)（マップ案の比較と実装順）
 - [design.md](../design.md) 6.10（オンラインの拾得物の一覧。`JoinAck` の `map_seed` から同じ一覧を作る方法）
