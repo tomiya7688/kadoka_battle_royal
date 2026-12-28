@@ -29,6 +29,10 @@ extends Node3D
 const GAME_SCENE := "res://scenes/game.tscn"
 # オフラインの試合のシード（bridge_test・offline_match_test と同じ値）
 const OFFLINE_SEED := 12345
+# 地形の種類の番号: 島（br_gdext の map_kind_from_code の 0 と揃える）
+const MAP_KIND_ISLAND := 0
+# 地形の種類の番号: 環状道路（br_gdext の map_kind_from_code の 1 と揃える）
+const MAP_KIND_RING := 1
 # 接続トークンを読む補助（scripts/net/connect.gd）
 const Connect := preload("res://scripts/net/connect.gd")
 
@@ -51,6 +55,8 @@ var _connect_address: String = ""
 var _token_file: String = ""
 # --name= で渡された表示名
 var _player_name: String = DEFAULT_PLAYER_NAME
+# --map= で決めた地形の種類の番号（既定は島）
+var _map_kind_code: int = MAP_KIND_ISLAND
 # online の接続と参加の完了を待っているか
 var _waiting_join: bool = false
 # 参加要求を送ったか
@@ -83,11 +89,12 @@ func _ready() -> void:
 #     "--connect= があれば online にし、接続先を保持する",
 #     "--token-file= があれば接続トークンのパスを保持する",
 #     "--name= があれば表示名を保持する",
+#     "--map=island または --map=ring があれば地形の種類の番号を保持する（それ以外の値は無視して表示する）",
 #     "--server= は無視して表示する"
 #   ],
 #   "引数": { "args": "起動引数の配列（OS.get_cmdline_args() の結果）" },
 #   "戻り値": [],
-#   "副作用": { "_mode": "決めた種類を保持する", "_connect_address": "接続先を保持する", "_token_file": "トークンのパスを保持する", "_player_name": "表示名を保持する" }
+#   "副作用": { "_mode": "決めた種類を保持する", "_connect_address": "接続先を保持する", "_token_file": "トークンのパスを保持する", "_player_name": "表示名を保持する", "_map_kind_code": "地形の種類の番号を保持する" }
 # }
 func _parse_args(args: PackedStringArray) -> void:
 	# 引数を1つずつ見る
@@ -101,6 +108,12 @@ func _parse_args(args: PackedStringArray) -> void:
 			_token_file = arg.substr("--token-file=".length())
 		elif arg.begins_with("--name="):
 			_player_name = arg.substr("--name=".length())
+		elif arg == "--map=ring":
+			_map_kind_code = MAP_KIND_RING
+		elif arg == "--map=island":
+			_map_kind_code = MAP_KIND_ISLAND
+		elif arg.begins_with("--map="):
+			print("注意: --map は island か ring を指定します（引数: %s）" % arg)
 		elif arg.begins_with("--server"):
 			# 今は値を使わない。無視したことを残す
 			print("注意: --server は今は無視します（引数: %s）" % arg)
@@ -140,7 +153,7 @@ func _start_game() -> void:
 	# 結果画面の「再戦」を受け取れるよう接続する（受け手は _on_rematch_requested）
 	_flow.rematch_requested.connect(_on_rematch_requested)
 	# 出どころの種類に合わせて GameSource を作る（offline は BrWorld、online は BrNetClient）
-	_source = make_source(_mode)
+	_source = make_source(_mode, OFFLINE_SEED, _map_kind_code)
 	_flow.set_source(_source, _mode)
 	print("起動: mode=%s connect=%s" % [_mode, _connect_address])
 	# オンラインは参加が受理されるまで試合を始めない
@@ -150,15 +163,16 @@ func _start_game() -> void:
 	_flow.start_match()
 
 # {
-#   "責務": { "make_source": "出どころの種類と seed から GameSource を作る" },
+#   "責務": { "make_source": "出どころの種類と seed と地形の種類から GameSource を作る" },
 #   "処理": [
-#     "offline なら BrWorld を作り、seed を渡して試合を始める（start_offline）",
+#     "offline なら BrWorld を作り、seed と地形の種類の番号を渡して試合を始める（start_offline）",
 #     "online なら BrNetClient を作る（接続は _connect_online で行う）",
 #     "それ以外、または拡張が読めなければ null を返す"
 #   ],
 #   "引数": {
 #     "mode": "offline または online",
-#     "seed_value": "offline の試合の seed。省略時は OFFLINE_SEED（online では使わない）"
+#     "seed_value": "offline の試合の seed。省略時は OFFLINE_SEED（online では使わない）",
+#     "kind_code": "offline の試合の地形の種類の番号（MAP_KIND_ISLAND・MAP_KIND_RING）。省略時は島（online では使わない）"
 #   },
 #   "戻り値": { "source": "BrWorld・BrNetClient のいずれか。作れなければ null" },
 #   "副作用": { "状態": "offline では BrWorld の試合が作られる" },
@@ -167,7 +181,7 @@ func _start_game() -> void:
 #     "BrWorld の step は GameFlow の advance_ticks が毎フレーム 60Hz の蓄積分だけ呼ぶ（offline のみ）"
 #   ]
 # }
-func make_source(mode: String, seed_value: int = OFFLINE_SEED) -> Object:
+func make_source(mode: String, seed_value: int = OFFLINE_SEED, kind_code: int = MAP_KIND_ISLAND) -> Object:
 	if mode == "online":
 		return ClassDB.instantiate("BrNetClient") as Object
 	if mode == "offline":
@@ -175,7 +189,7 @@ func make_source(mode: String, seed_value: int = OFFLINE_SEED) -> Object:
 		if world == null:
 			print("ERROR: BrWorld を作れません（GDExtension の読み込みに失敗した可能性）")
 			return null
-		world.call("start_offline", seed_value)
+		world.call("start_offline", seed_value, kind_code)
 		return world
 	return null
 
@@ -201,7 +215,7 @@ func _on_rematch_requested() -> void:
 	_rematch_count += 1
 	var seed_value := OFFLINE_SEED + _rematch_count
 	# 起動時と同じ手順で、新しい seed の BrWorld を作る
-	_source = make_source("offline", seed_value)
+	_source = make_source("offline", seed_value, _map_kind_code)
 	if _source == null:
 		print("ERROR: 再戦の試合を作れません")
 		return

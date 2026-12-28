@@ -12,6 +12,8 @@ use br_core::protocol::quantize_yaw8;
 use br_core::weapons;
 use br_core::world::{PlayerInput, SelfView, StormInfo, World, WorldEvent};
 
+use crate::map_bridge::map_kind_from_code;
+
 /// 自分（人間）のプレイヤー ID。入力辞書はこの ID に適用する。
 const SELF_ID: u32 = 0;
 /// 試合の参加者数（自分 1 人とボット 19 体）。
@@ -155,18 +157,27 @@ pub struct BrWorld {
 impl BrWorld {
     /*
     {
-      "責務": { "start_offline": "シードから自分 1 人とボット 19 体の試合を作り、降下から始める" },
-      "引数": { "seed": "試合のシード" },
+      "責務": { "start_offline": "シードと地形の種類から自分 1 人とボット 19 体の試合を作り、降下から始める" },
+      "処理": ["種類の番号を map_kind_from_code で MapKind に直す", "World::new_with_kind で試合を作る"],
+      "引数": {
+        "seed": "試合のシード",
+        "kind": "地形の種類の番号（0 は島、1 は環状道路）"
+      },
       "戻り値": [],
-      "副作用": { "状態": "既存の試合を捨てて新しい試合にする" },
-      "エラー": "参加者の不正は World::new が返す Err とし、Godot のエラーとして記録して試合を作らない"
+      "副作用": { "状態": "既存の試合を捨てて新しい試合にする。未知の番号なら試合を作らない" },
+      "エラー": "未知の番号と参加者の不正は Godot のエラーとして記録し、試合を作らない（参加者の不正は World が返す Err）"
     }
     */
     /// オフラインの試合を始める。
     #[func]
-    fn start_offline(&mut self, seed: i64) {
+    fn start_offline(&mut self, seed: i64, kind: i64) {
+        let Some(map_kind) = map_kind_from_code(kind) else {
+            self.world = None;
+            godot_error!("未知の地形の種類です: {kind}");
+            return;
+        };
         let ids: Vec<u32> = (SELF_ID..SELF_ID + PLAYER_COUNT).collect();
-        match World::new(seed as u64, &ids) {
+        match World::new_with_kind(seed as u64, map_kind, &ids) {
             Ok(world) => self.world = Some(world),
             Err(err) => {
                 self.world = None;
