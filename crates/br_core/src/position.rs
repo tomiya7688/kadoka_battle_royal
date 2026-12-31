@@ -476,7 +476,7 @@ pub fn build_candidates(map: &Map, p: &PositionParams) -> Vec<Candidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::map::{generate, Building, BuildingTier, Rock, GRID_N};
+    use crate::map::{generate, Building, BuildingTier, MapKind, Rock, GRID_N};
 
     /*
     {
@@ -507,11 +507,13 @@ mod tests {
     fn flat_map(buildings: Vec<Building>, trees: Vec<crate::map::Tree>, rocks: Vec<Rock>) -> Map {
         Map {
             seed: 0,
+            kind: MapKind::Island,
             heights: vec![0.0; GRID_N * GRID_N],
             buildings,
             trees,
             rocks,
             loot_spots: Vec::new(),
+            ring: None,
         }
     }
 

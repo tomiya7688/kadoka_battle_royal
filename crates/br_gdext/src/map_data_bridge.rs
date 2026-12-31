@@ -4,6 +4,7 @@
 //! 補足: 同じ文字列は同じ結果になる。失敗は利用者に見せる日本語の文字列で返す。
 
 use br_core::map_data::{validate, MapFile};
+use godot::prelude::*;
 
 /*
 {
@@ -30,6 +31,75 @@ pub fn parse_map_file_json(text: &str) -> Result<MapFile, String> {
     // 内容（版・範囲・箱の重複など）を br_core で確かめる
     validate(&file).map_err(|e| format!("内容エラー: {e}"))?;
     Ok(file)
+}
+
+/*
+{
+  "責務": { "normalize_map_file_json": "マップファイルの JSON 文字列を検証し、決まった書式の JSON 文字列に整えて返す" },
+  "処理": [
+    "parse_map_file_json で読んで検証する",
+    "検証を通った MapFile を serde_json で整形して書き出す（項目の順は宣言の順）",
+    "末尾に改行を付けて返す"
+  ],
+  "引数": { "text": "マップファイルの JSON 文字列（UTF-8）" },
+  "戻り値": { "result": "整形した JSON 文字列。失敗は説明の文字列" },
+  "エラー": { "形式エラー・内容エラー": "parse_map_file_json と同じ" },
+  "副作用": "なし",
+  "補足": ["同じ内容なら空白や改行が違っても同じ出力になる。箱の並び順はそのまま保つ"]
+}
+*/
+pub fn normalize_map_file_json(text: &str) -> Result<String, String> {
+    // 読んで検証する（失敗はそのまま返す）
+    let file = parse_map_file_json(text)?;
+    // 項目の順は構造体の宣言の順になる
+    let body = serde_json::to_string_pretty(&file)
+        .map_err(|e| format!("形式エラー: JSON を書き出せません: {e}"))?;
+    Ok(format!("{body}\n"))
+}
+
+/*
+{
+  "責務": { "BrMapFile": "マップファイルの検証と整形を GDScript へ渡す（開発者用エディターが使う）" },
+  "フィールド": {},
+  "補足": ["RefCounted。GDScript からは ClassDB.instantiate(\"BrMapFile\") で作る。状態は持たない"]
+}
+*/
+#[derive(GodotClass)]
+#[class(base=RefCounted, init)]
+pub struct BrMapFile {}
+
+#[godot_api]
+impl BrMapFile {
+    /*
+    {
+      "責務": { "normalize": "マップファイルの JSON 文字列を検証して整形する" },
+      "引数": { "text": "マップファイルの JSON 文字列" },
+      "戻り値": {
+        "ok": "成功なら true",
+        "text": "成功時は整形した JSON 文字列。失敗時は空",
+        "error": "失敗時は説明（形式エラーまたは内容エラーで始まる）。成功時は空"
+      },
+      "副作用": "なし"
+    }
+    */
+    /// マップファイルの JSON 文字列を検証して整形する。
+    #[func]
+    fn normalize(&self, text: GString) -> VarDictionary {
+        let mut dict = VarDictionary::new();
+        match normalize_map_file_json(&text.to_string()) {
+            Ok(out) => {
+                dict.set("ok", true);
+                dict.set("text", &GString::from(out.as_str()).to_variant());
+                dict.set("error", &GString::new().to_variant());
+            }
+            Err(msg) => {
+                dict.set("ok", false);
+                dict.set("text", &GString::new().to_variant());
+                dict.set("error", &GString::from(msg.as_str()).to_variant());
+            }
+        }
+        dict
+    }
 }
 
 #[cfg(test)]
@@ -110,5 +180,40 @@ mod tests {
         let err = parse_map_file_json(&text).unwrap_err();
         assert!(err.starts_with("内容エラー"), "{err}");
         assert!(err.contains("テスト箱A"), "{err}");
+    }
+
+    #[test]
+    fn map_data_bridge_normalize_is_idempotent() {
+        // 整形した結果を再び整形しても同じ文字列になる（書式の揺れが残らない）
+        let once = normalize_map_file_json(SAMPLE).expect("テスト専用の値は整形できるはず");
+        let twice = normalize_map_file_json(&once).expect("整形結果は読み直せるはず");
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn map_data_bridge_normalize_ignores_whitespace() {
+        // 空白や改行だけが違うファイルは同じ出力になる
+        let compact = r#"{"format_version":1,"map_id":"test_map","name":"テスト用","bounds":{"min_x":-1000,"max_x":1000,"min_z":-1000,"max_z":1000},"ground_y":0,"boxes":[{"id":"テスト箱A","center_x":0,"center_z":0,"base_y":0,"size_x":200,"size_y":300,"size_z":200},{"id":"テスト箱B","center_x":500,"center_z":-500,"base_y":0,"size_x":150,"size_y":250,"size_z":100}]}"#;
+        assert_eq!(
+            normalize_map_file_json(SAMPLE).unwrap(),
+            normalize_map_file_json(compact).unwrap()
+        );
+    }
+
+    #[test]
+    fn map_data_bridge_normalize_keeps_box_order() {
+        // 整形後も箱の並びはファイルの順番のまま
+        let out = normalize_map_file_json(SAMPLE).unwrap();
+        let a = out.find("テスト箱A").expect("箱Aがあるはず");
+        let b = out.find("テスト箱B").expect("箱Bがあるはず");
+        assert!(a < b);
+    }
+
+    #[test]
+    fn map_data_bridge_normalize_rejects_invalid_content() {
+        // 検証に通らない内容は整形せず、内容エラーを返す
+        let text = SAMPLE.replace("\"size_x\": 200", "\"size_x\": 0");
+        let err = normalize_map_file_json(&text).unwrap_err();
+        assert!(err.starts_with("内容エラー"), "{err}");
     }
 }

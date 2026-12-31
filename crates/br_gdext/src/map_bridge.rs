@@ -5,8 +5,8 @@
 
 use godot::prelude::*;
 
-use br_core::map::{self, Building, Map, BUILDING_HEIGHT, GRID_N};
-use br_core::world::initial_loot_for;
+use br_core::map::{self, Building, Map, MapKind, BUILDING_HEIGHT, GRID_N};
+use br_core::world::{initial_loot_for, RING_CAR_HEIGHT, RING_CAR_RADIUS};
 
 /*
 {
@@ -31,17 +31,28 @@ pub struct BrMap {
 impl BrMap {
     /*
     {
-      "責務": { "generate": "シードからマップを生成して保持する" },
-      "引数": { "seed": "マップのシード（クライアントとサーバーで同じ値）" },
+      "責務": { "generate": "シードと地形の種類からマップを生成して保持する" },
+      "処理": ["種類の番号を map_kind_from_code で MapKind に直す", "map::generate_kind で生成する"],
+      "引数": {
+        "seed": "マップのシード（クライアントとサーバーで同じ値）",
+        "kind": "地形の種類の番号（0 は島、1 は環状道路）"
+      },
       "戻り値": [],
-      "副作用": { "状態": "既存のマップを捨てて生成し直す" }
+      "副作用": { "状態": "既存のマップを捨てて生成し直す。未知の番号なら生成せず None にする" },
+      "エラー": "未知の番号は Godot のエラーとして記録する"
     }
     */
-    /// シードからマップを生成する。
+    /// シードと地形の種類からマップを生成する。
     #[func]
-    fn generate(&mut self, seed: i64) {
+    fn generate(&mut self, seed: i64, kind: i64) {
         self.seed = seed as u64;
-        self.map = Some(map::generate(self.seed));
+        match map_kind_from_code(kind) {
+            Some(k) => self.map = Some(map::generate_kind(self.seed, k)),
+            None => {
+                self.map = None;
+                godot_error!("未知の地形の種類です: {kind}");
+            }
+        }
     }
 
     /*
@@ -174,6 +185,68 @@ impl BrMap {
         }
         out
     }
+
+    /*
+    {
+      "責務": { "ring_layout": "環状道路の道路の帯・車・武器の置き場所を辞書で返す（島では空）" },
+      "処理": [
+        "環状道路の配置が無ければ空の辞書を返す",
+        "車は (x, 地面の高さ, z) の並びにし、円柱の半径と高さを br_core の既定値で付ける",
+        "武器の置き場所は (x, 地面の高さ, z) の並びにする"
+      ],
+      "戻り値": {
+        "ring": "radius（中心線の半径 m）、road_width（道路の幅 m）、car_radius・car_height（車の円柱 m）、cars（PackedVector3Array）、weapon_spots（PackedVector3Array）"
+      },
+      "副作用": {},
+      "補足": ["地面の高さは Map::height_at で取る（World の車の障害物と同じ値）"]
+    }
+    */
+    /// 環状道路の配置を表示用の辞書で返す。
+    #[func]
+    fn ring_layout(&self) -> VarDictionary {
+        let mut dict = VarDictionary::new();
+        let Some(map) = self.map.as_ref() else {
+            return dict;
+        };
+        let Some(ring) = map.ring.as_ref() else {
+            return dict;
+        };
+        let cars: PackedVector3Array = ring
+            .cars
+            .iter()
+            .map(|&(x, z)| Vector3::new(x, map.height_at(x, z), z))
+            .collect();
+        let weapon_spots: PackedVector3Array = ring
+            .weapon_spots
+            .iter()
+            .map(|&(x, z)| Vector3::new(x, map.height_at(x, z), z))
+            .collect();
+        dict.set("radius", ring.radius);
+        dict.set("road_width", ring.road_width);
+        dict.set("car_radius", RING_CAR_RADIUS);
+        dict.set("car_height", RING_CAR_HEIGHT);
+        dict.set("cars", &cars);
+        dict.set("weapon_spots", &weapon_spots);
+        dict
+    }
+}
+
+/*
+{
+  "責務": { "map_kind_from_code": "Godot から渡す地形の種類の番号を MapKind に直す" },
+  "処理": ["0 は Island、1 は Ring にする", "それ以外は None にする"],
+  "引数": { "code": "地形の種類の番号（0 は島、1 は環状道路）" },
+  "戻り値": { "kind": "地形の種類。未知の番号なら None" },
+  "補足": ["番号は GDScript の定数（scripts/main.gd の MAP_KIND_ISLAND・MAP_KIND_RING）と揃える"]
+}
+*/
+/// Godot の地形の種類の番号を MapKind に直す。
+pub fn map_kind_from_code(code: i64) -> Option<MapKind> {
+    match code {
+        0 => Some(MapKind::Island),
+        1 => Some(MapKind::Ring),
+        _ => None,
+    }
 }
 
 /*
@@ -252,6 +325,21 @@ mod tests {
             kind: map::LootSpotKind::Outdoor,
         };
         assert_eq!([s.x, s.y, s.z], [1.0, 2.0, 3.0]);
+    }
+
+    /*
+    {
+      "責務": { "map_kind_from_code の検査": "番号 0 と 1 が島と環状道路に対応し、未知の番号は None になる" },
+      "処理": ["0 と 1 を変換して Island と Ring を確かめる", "2 と負の番号が None になることを確かめる"]
+    }
+    */
+    /// 地形の種類の番号が正しく変換される。
+    #[test]
+    fn map_kind_codes_convert_and_reject_unknown() {
+        assert_eq!(map_kind_from_code(0), Some(MapKind::Island));
+        assert_eq!(map_kind_from_code(1), Some(MapKind::Ring));
+        assert_eq!(map_kind_from_code(2), None);
+        assert_eq!(map_kind_from_code(-1), None);
     }
 
     /*
