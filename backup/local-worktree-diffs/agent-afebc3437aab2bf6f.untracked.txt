@@ -1,0 +1,7 @@
+scripts/game/remote_view.gd.uid
+scripts/net/connect.gd.uid
+scripts/net/headless_client.gd.uid
+tests/connect_test.gd.uid
+tests/minimap_test.gd.uid
+tests/offline_match_test.gd.uid
+tests/remote_view_test.gd.uid
