@@ -57,7 +57,7 @@ func _world_ready() -> bool:
 # }
 func _run_match(seed: int) -> Dictionary:
 	var world = ClassDB.instantiate(WORLD_CLASS)
-	world.call("start_offline", seed)
+	world.call("start_offline", seed, 0)
 
 	# 脱落した ID を脱落順に集める
 	var victims: Array[int] = []
@@ -169,7 +169,7 @@ func test_keys_move_along_screen_axes() -> void:
 		var view := Basis(Vector3.UP, deg_to_rad(yaw))
 		for is_forward in [true, false]:
 			var world = ClassDB.instantiate(WORLD_CLASS)
-			world.call("start_offline", TEST_SEED)
+			world.call("start_offline", TEST_SEED, 0)
 			var move: Vector2 = player_input.move_vector(is_forward, false, false, not is_forward)
 			var input: Dictionary = player_input.make_input(move, yaw, 0.0, {}, {}, 0, 0)
 			var before: Dictionary = world.call("get_self_state")
