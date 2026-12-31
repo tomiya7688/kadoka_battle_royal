@@ -50,7 +50,7 @@ func test_offline_ticks_advance_until_result() -> void:
 		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
 		return
 	var world = ClassDB.instantiate("BrWorld")
-	world.call("start_offline", 12345)
+	world.call("start_offline", 12345, 0)
 	var flow = FLOW_SCRIPT.new()
 	flow.set_source(world, "offline")
 	flow.start_match()
@@ -105,7 +105,7 @@ func test_hud_receives_self_state() -> void:
 		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
 		return
 	var world = ClassDB.instantiate("BrWorld")
-	world.call("start_offline", 12345)
+	world.call("start_offline", 12345, 0)
 	var flow = FLOW_SCRIPT.new()
 	flow.build_views()
 	flow.set_source(world, "offline")
@@ -277,7 +277,7 @@ func test_initial_loot_is_shown() -> void:
 		check(false, "BrWorld が ClassDB に無い（ビルド済みの前提が満たされていない）")
 		return
 	var world = ClassDB.instantiate("BrWorld")
-	world.call("start_offline", 12345)
+	world.call("start_offline", 12345, 0)
 	var flow = FLOW_SCRIPT.new()
 	flow.build_views()
 	flow.set_source(world, "offline")
