@@ -22,6 +22,7 @@ use br_core::protocol::{
 };
 use br_core::world::initial_loot_for;
 
+use crate::map_bridge::map_kind_to_code;
 use crate::world_bridge::flip_yaw_deg;
 
 /// 1 tick の秒数（60Hz）。予測と再実行で同じ値を使う。
@@ -885,6 +886,21 @@ pub fn initial_loot_from_seed(map_seed: Option<u64>, kind: MapKind) -> Vec<LootI
 
 /*
 {
+  "責務": { "map_info_values": "map_info の辞書にする前の seed と地形の種類の番号を組み立てる" },
+  "処理": [
+    "map_seed が無ければ（参加前は）None を返す",
+    "seed は u64 のビット列をそのまま i64 にし、種類は map_kind_to_code で番号にする"
+  ],
+  "引数": { "map_seed": "JoinAck の map_seed。参加前は None", "kind": "JoinAck の map_kind" },
+  "戻り値": { "values": "(seed, kind) の組。参加前は None" }
+}
+*/
+pub fn map_info_values(map_seed: Option<u64>, kind: MapKind) -> Option<(i64, i64)> {
+    map_seed.map(|seed| (seed as i64, map_kind_to_code(kind)))
+}
+
+/*
+{
   "責務": { "Link": "接続中の renet クライアントと、その通信路（トランスポート）の組" },
   "フィールド": { "client": "renet のクライアント", "transport": "UDP と接続トークンの通信路" }
 }
@@ -1341,6 +1357,29 @@ impl BrNetClient {
         }
         out
     }
+
+    /*
+    {
+      "責務": { "map_info": "参加した試合の地形の seed と種類を組で返す" },
+      "処理": [
+        "接続の通信路が無ければ（未接続・切断後は）空の辞書を返す",
+        "map_info_values で値を組み立て、参加前（JoinAck の前）は空の辞書を返す"
+      ],
+      "引数": {},
+      "戻り値": { "info": "{ seed: int, kind: int }。seed は map_seed のビット列のため負になることがある。kind は 0 が島、1 が環状道路" }
+    }
+    */
+    /// 地形の seed と種類を返す。
+    #[func]
+    fn map_info(&self) -> VarDictionary {
+        let mut dict = VarDictionary::new();
+        let map_seed = self.map_seed.filter(|_| self.link.is_some());
+        if let Some((seed, kind)) = map_info_values(map_seed, self.map_kind) {
+            dict.set("seed", seed);
+            dict.set("kind", kind);
+        }
+        dict
+    }
 }
 
 impl BrNetClient {
@@ -1726,6 +1765,31 @@ mod tests {
             .collect();
         assert!(!from_world.is_empty(), "BrWorld の拾得物が 0 件");
         assert_eq!(from_world, from_client);
+    }
+
+    /*
+    {
+      "責務": { "地形の情報は参加前は無くseedと種類の番号になる": "map_info_values の値を検査する" },
+      "処理": [
+        "参加前は None になることを確かめる",
+        "Island と Ring が 0 と 1 になり、番号が map_kind_from_code で元に戻ることを確かめる",
+        "u64::MAX の seed が i64 を経由して元に戻ることを確かめる"
+      ],
+      "引数": {},
+      "戻り値": {}
+    }
+    */
+    #[test]
+    fn 地形の情報は参加前は無くseedと種類の番号になる() {
+        use crate::map_bridge::map_kind_from_code;
+        assert_eq!(map_info_values(None, MapKind::Island), None);
+        assert_eq!(map_info_values(Some(7), MapKind::Island), Some((7, 0)));
+        assert_eq!(map_info_values(Some(7), MapKind::Ring), Some((7, 1)));
+        for kind in [MapKind::Island, MapKind::Ring] {
+            assert_eq!(map_kind_from_code(map_kind_to_code(kind)), Some(kind));
+        }
+        let (seed, _) = map_info_values(Some(u64::MAX), MapKind::Island).expect("値がある");
+        assert_eq!(seed as u64, u64::MAX);
     }
 
     #[test]

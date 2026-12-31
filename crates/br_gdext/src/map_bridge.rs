@@ -251,6 +251,22 @@ pub fn map_kind_from_code(code: i64) -> Option<MapKind> {
 
 /*
 {
+  "責務": { "map_kind_to_code": "MapKind を Godot へ渡す地形の種類の番号に直す（map_kind_from_code の逆変換）" },
+  "処理": ["Island は 0、Ring は 1 にする"],
+  "引数": { "kind": "地形の種類" },
+  "戻り値": { "code": "地形の種類の番号（0 は島、1 は環状道路）" }
+}
+*/
+/// MapKind を Godot の地形の種類の番号に直す。
+pub fn map_kind_to_code(kind: MapKind) -> i64 {
+    match kind {
+        MapKind::Island => 0,
+        MapKind::Ring => 1,
+    }
+}
+
+/*
+{
   "責務": { "building_box": "建物の底の中心と大きさ（幅・高さ・奥行き）を返す" },
   "処理": [
     "位置は (cx, base, cz) とする（底の中心）",
