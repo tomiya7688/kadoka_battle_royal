@@ -1085,6 +1085,7 @@ impl World {
             armor: p.armor,
             has_weapon: p.active.is_some(),
             has_sniper: p.owned[weapon_index(WeaponKind::Sniper)],
+            ammo_mag: p.active.map_or(0, |a| p.mags[a]),
             ammo_reserve: active_reserve,
             heal_items: p.heals.iter().sum(),
             in_storm: storm.is_outside(p.mv.pos.x, p.mv.pos.z),
