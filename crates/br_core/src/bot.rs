@@ -120,7 +120,7 @@ pub trait TerrainQuery {
   "フィールド": {
     "pos": "位置(x,y,z)", "yaw": "向き（ラジアン、+z が 0、x 方向が正）", "hp": "HP（最大100）",
     "armor": "防具値", "has_weapon": "銃を持つか", "has_sniper": "スナイパー所持か",
-    "ammo_reserve": "予備弾の合計", "heal_items": "回復アイテム数",
+    "ammo_mag": "弾倉（装填中）の弾数", "ammo_reserve": "予備弾の合計", "heal_items": "回復アイテム数",
     "in_storm": "ストームで継続ダメージを受けている"
   }
 }
@@ -133,6 +133,8 @@ pub struct SelfState {
     pub armor: f32,
     pub has_weapon: bool,
     pub has_sniper: bool,
+    /// 弾倉（装填中）の弾数。
+    pub ammo_mag: u32,
     pub ammo_reserve: u32,
     pub heal_items: u32,
     pub in_storm: bool,
@@ -492,7 +494,8 @@ pub fn decide(view: &BotView, rng: &mut DetRng) -> BotInput {
             sprint: false,
             aim_yaw: aim_yaw0 + n1 * (jitter_rad + miss),
             aim_pitch: pitch + n2 * (jitter_rad + miss) * 0.5,
-            fire: me.ammo_reserve > 0 && e.seen_ticks >= p.reaction_ticks,
+            // 弾倉に弾があれば撃てる。弾倉が空でも予備弾があれば World が自動で装填する。
+            fire: (me.ammo_mag > 0 || me.ammo_reserve > 0) && e.seen_ticks >= p.reaction_ticks,
             ..BotInput::default()
         };
     }
@@ -592,6 +595,7 @@ mod tests {
             armor: 50.0,
             has_weapon: true,
             has_sniper: false,
+            ammo_mag: 0,
             ammo_reserve: 90,
             heal_items: 3,
             in_storm: false,
@@ -724,6 +728,17 @@ mod tests {
         let mut back = enemy(1000);
         back.pos = [0.0, 0.0, -30.0];
         assert!(!run(&p, m, &[back], &[], storm(), &Open).fire);
+    }
+
+    #[test]
+    fn bot_fires_with_magazine_but_no_reserve() {
+        // 弾倉に弾があり予備弾が 0 でも、見えている敵へ撃つ
+        let p = prof(Personality::Balanced);
+        let mut m = me([0.0, 0.0, 0.0]);
+        m.ammo_mag = 12;
+        m.ammo_reserve = 0;
+        let out = run(&p, m, &[enemy(p.reaction_ticks)], &[], storm(), &Open);
+        assert!(out.fire);
     }
 
     #[test]
