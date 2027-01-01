@@ -615,8 +615,27 @@ fn pick_distinct(rng: &mut DetRng, n: usize, k: usize) -> Vec<usize> {
 
 /*
 {
+  "責務": { "pickup_dist_sq": "プレイヤーの位置と拾得物の位置の三次元距離の二乗を求める（拾得判定の唯一の距離計算）" },
+  "処理": ["x, y, z の差の二乗和を返す"],
+  "引数": {
+    "player": "プレイヤーの位置（x, y, z）",
+    "position": "拾得物の位置（x, y, z）"
+  },
+  "戻り値": { "d2": "距離の二乗（単位は m の二乗）" },
+  "補足": ["平方根を使わず二乗で比べるための値", "ボットの拾得判断も同じ関数を使う"]
+}
+*/
+pub fn pickup_dist_sq(player: [f32; 3], position: [f32; 3]) -> f32 {
+    let dx = player[0] - position[0];
+    let dy = player[1] - position[1];
+    let dz = player[2] - position[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+/*
+{
   "責務": { "can_pick_up": "プレイヤーの位置から拾得物が拾える距離にあるかを判定する" },
-  "処理": ["二点間の距離の二乗を求める", "PICKUP_RANGE_M の二乗以下なら拾える"],
+  "処理": ["within_pickup_range で範囲を判定する"],
   "引数": {
     "player": "プレイヤーの位置（x, y, z）",
     "item": "判定する拾得物"
@@ -626,11 +645,23 @@ fn pick_distinct(rng: &mut DetRng, n: usize, k: usize) -> Vec<usize> {
 }
 */
 pub fn can_pick_up(player: [f32; 3], item: &LootItem) -> bool {
-    let dx = player[0] - item.position[0];
-    let dy = player[1] - item.position[1];
-    let dz = player[2] - item.position[2];
-    let d2 = dx * dx + dy * dy + dz * dz;
-    d2 <= PICKUP_RANGE_M * PICKUP_RANGE_M
+    within_pickup_range(player, item.position)
+}
+
+/*
+{
+  "責務": { "within_pickup_range": "プレイヤーと拾得位置の距離が拾得範囲の内か判定する" },
+  "処理": ["pickup_dist_sq で二乗距離を求める", "PICKUP_RANGE_M の二乗以下なら true"],
+  "引数": {
+    "player": "プレイヤーの位置（x, y, z）",
+    "position": "拾得物の位置（x, y, z）"
+  },
+  "戻り値": { "ok": "拾得範囲の内なら true" },
+  "補足": ["can_pick_up と ボットの拾得指示が共有する唯一の範囲判定", "境界の値は範囲内に含める"]
+}
+*/
+pub fn within_pickup_range(player: [f32; 3], position: [f32; 3]) -> bool {
+    pickup_dist_sq(player, position) <= PICKUP_RANGE_M * PICKUP_RANGE_M
 }
 
 /*

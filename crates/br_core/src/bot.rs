@@ -1,5 +1,6 @@
 //! ボット判断。`decide` は BotView だけを読み、BotInput を返す純粋関数（map.rs には依存しない）。
 
+use crate::loot::{pickup_dist_sq, within_pickup_range, PICKUP_RANGE_M};
 use crate::rng::DetRng;
 use crate::units::TICK_HZ;
 
@@ -260,8 +261,9 @@ const SIGHT: f32 = 70.0;
 const SIGHT_SNIPER: f32 = 110.0;
 /// 視野角の半分（前方110度）。
 const HALF_FOV: f32 = 55.0 * core::f32::consts::PI / 180.0;
-/// 拾得できる距離。
-const PICKUP_RANGE: f32 = 2.0;
+/// 移動を止めて拾得に寄せきる距離（拾得判定の範囲 PICKUP_RANGE_M の半分）。
+/// 判定と同じ loot の値から作るので、拾得範囲の内側まで確実に寄る。
+const PICKUP_APPROACH_M: f32 = PICKUP_RANGE_M * 0.5;
 /// 拾得物を探しに行く最大距離。
 const LOOT_SEEK: f32 = 40.0;
 /// 回復を使う HP の上限（これ以上は使わない）。
@@ -529,11 +531,14 @@ pub fn decide(view: &BotView, rng: &mut DetRng) -> BotInput {
             best = Some((l, d));
         }
     }
-    if let Some((l, d)) = best {
-        if d <= PICKUP_RANGE {
+    if let Some((l, _)) = best {
+        // 拾得範囲内なら拾得を指示する。まだ近づき足りなければ移動を続ける
+        let pickup = within_pickup_range(me.pos, l.pos).then_some(l.id);
+        let approach2 = PICKUP_APPROACH_M * PICKUP_APPROACH_M;
+        if pickup_dist_sq(me.pos, l.pos) <= approach2 {
             return BotInput {
                 aim_yaw: me.yaw,
-                pickup: Some(l.id),
+                pickup,
                 ..BotInput::default()
             };
         }
@@ -542,6 +547,7 @@ pub fn decide(view: &BotView, rng: &mut DetRng) -> BotInput {
             move_dir: dir,
             sprint: false,
             aim_yaw: libm::atan2f(dir[0], dir[1]),
+            pickup,
             ..BotInput::default()
         };
     }
@@ -684,6 +690,23 @@ mod tests {
         let out = run(&prof(Personality::Balanced), m, &[], &l, storm(), &Open);
         assert_eq!(out.pickup, None);
         assert!(out.move_dir[0] < -0.99);
+    }
+
+    // 拾得判定の範囲（1.5m）の外では拾得を指示せず、範囲の外側から近づき続ける
+    #[test]
+    fn bot_pickup_instruction_matches_loot_range() {
+        let mut m = me([0.0, 0.0, 0.0]);
+        m.armor = 0.0;
+        // 1.8m は判定の外なので拾得を指示せず、拾得物へ向かう
+        let l = [LootView { id: 9, pos: [1.8, 0.0, 0.0], kind: LootKind::Armor }];
+        let out = run(&prof(Personality::Balanced), m, &[], &l, storm(), &Open);
+        assert_eq!(out.pickup, None);
+        assert!(out.move_dir[0] > 0.99);
+        // 1.2m は判定の内なので拾得を指示し、範囲の内側まで寄る
+        let l = [LootView { id: 9, pos: [1.2, 0.0, 0.0], kind: LootKind::Armor }];
+        let out = run(&prof(Personality::Balanced), m, &[], &l, storm(), &Open);
+        assert_eq!(out.pickup, Some(9));
+        assert!(out.move_dir[0] > 0.99);
     }
 
     #[test]
