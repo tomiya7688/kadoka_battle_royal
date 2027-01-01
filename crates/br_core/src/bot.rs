@@ -266,6 +266,9 @@ const HALF_FOV: f32 = 55.0 * core::f32::consts::PI / 180.0;
 const PICKUP_APPROACH_M: f32 = PICKUP_RANGE_M * 0.5;
 /// 拾得物を探しに行く最大距離。
 const LOOT_SEEK: f32 = 40.0;
+/// 視界の外でも拾得物を対象にする近距離（ごく近い物は視野角によらず見えているとみなす）。
+/// 拾得判定の範囲（PICKUP_RANGE_M）より十分大きく、足元の物を取り逃がさない距離にする。
+const LOOT_NEAR_M: f32 = 6.0;
 /// 回復を使う HP の上限（これ以上は使わない）。
 const HP_MAX: f32 = 100.0;
 
@@ -340,7 +343,35 @@ fn nearest_visible_enemy<'a>(view: &BotView<'a>) -> Option<(&'a EnemyView, f32)>
 
 /*
 {
-  "責務": { "preferred_entry": "性格ごとの既定の入り方を返す（バランスは乱数で半々）" },
+  "責務": { "loot_in_view": "物資が見えているか（視界の内か、ごく近い距離か）を判定する。敵の視認と同じ視界距離・視野角を使う" },
+  "処理": [
+    "1 LOOT_NEAR_M 以内の近距離なら見えているとみなす（視野角は見ない）",
+    "2 視界距離（スナイパー所持は長い）の外なら見えていない",
+    "3 視野角（前方110度）の外なら見えていない",
+    "4 それ以外は見えている"
+  ],
+  "引数": { "me": "自分の状態（位置・向き・スナイパー所持）", "pos": "物資の位置(x,y,z)" },
+  "戻り値": { "visible": "見えていれば true" },
+  "副作用": { "なし": "読み取りのみ" }
+}
+*/
+/// 物資が見えているかを判定する。
+fn loot_in_view(me: &SelfState, pos: [f32; 3]) -> bool {
+    let d = dist2d(me.pos, pos);
+    if d <= LOOT_NEAR_M {
+        return true;
+    }
+    let sight = if me.has_sniper { SIGHT_SNIPER } else { SIGHT };
+    if d > sight {
+        return false;
+    }
+    let ang = norm_angle(libm::atan2f(pos[0] - me.pos[0], pos[2] - me.pos[2]) - me.yaw);
+    ang.abs() <= HALF_FOV
+}
+
+/*
+{
+  "責務": { "preferred_entry":"性格ごとの既定の入り方を返す（バランスは乱数で半々）" },
   "処理": ["攻撃的は中入り", "慎重は外入り", "バランスは乱数の偶奇で中入りか外入りを選ぶ"],
   "引数": { "personality": "性格", "rng": "ボット用の乱数" },
   "戻り値": { "style": "入り方（中入り Inside / 外入り Outside）" },
@@ -399,7 +430,7 @@ pub fn objective(view: &BotView) -> Objective {
     "1 ストーム（継続ダメージ中、または段階4以降で次の安全地帯の外）なら安全地帯へ最優先で移動",
     "2 HPが回復開始値以下で敵がいなければ回復",
     "3 視認できる敵がいれば性格に応じて交戦または退避（段階1〜3で安全地帯の外なら交戦を優先）",
-    "4 不足品があれば近くの拾得物へ移動・拾得",
+    "4 不足品があれば、見えている（視界の内かごく近い）拾得物の中で近いものへ移動・拾得。見えている物資がなければ対象にしない",
     "5 それ以外は次の安全地帯の中心へ移動"
   ],
   "引数": { "view": "判断に必要な入力一式", "rng": "ボット用の乱数（狙いのブレに使う）" },
@@ -520,7 +551,7 @@ pub fn decide(view: &BotView, rng: &mut DetRng) -> BotInput {
             LootKind::Armor => need_armor,
             LootKind::Heal => need_heal,
         };
-        if !wanted {
+        if !wanted || !loot_in_view(me, l.pos) {
             continue;
         }
         let d = dist2d(me.pos, l.pos);
@@ -707,6 +738,39 @@ mod tests {
         let out = run(&prof(Personality::Balanced), m, &[], &l, storm(), &Open);
         assert_eq!(out.pickup, Some(9));
         assert!(out.move_dir[0] > 0.99);
+    }
+
+    /*
+    {
+      "責務": { "bot_loot_only_visible": "ボットは見えている物資だけを拾いに行き、見えない物資は狙わない" },
+      "処理": [
+        "1 前方（視界の内）の物資があれば、その方へ移動する",
+        "2 後ろの遠い（視界の外・近距離でない）物資しか無ければ物資を目的にせず安全地帯の中心へ移動する",
+        "3 後ろでも近距離（LOOT_NEAR_M 以内）の物資は見えているとみなして移動する"
+      ],
+      "引数": { "なし": "テスト内で BotView を組み立てる" },
+      "戻り値": { "なし": "assert で検証する" },
+      "副作用": { "なし": "テストのみ" }
+    }
+    */
+    #[test]
+    fn bot_loot_only_visible() {
+        // 1 前方の見える物資（+z 方向、yaw 0 が前）へ向かう
+        let m = me([100.0, 0.0, 0.0]);
+        let ahead = LootView { id: 1, pos: [100.0, 0.0, 20.0], kind: LootKind::Armor };
+        let mut m_armor = m;
+        m_armor.armor = 0.0;
+        let out = run(&prof(Personality::Balanced), m_armor, &[], &[ahead], storm(), &Open);
+        assert!(out.move_dir[1] > 0.99, "見える物資へ向かうこと");
+        // 2 後ろの見えない物資（40m 以内だが視野角の外）は狙わず、安全地帯（原点方向）へ向かう
+        let behind = LootView { id: 2, pos: [100.0, 0.0, -20.0], kind: LootKind::Armor };
+        let out = run(&prof(Personality::Balanced), m_armor, &[], &[behind], storm(), &Open);
+        assert_eq!(out.pickup, None);
+        assert!(out.move_dir[0] < -0.99, "見えない物資は目的にしないこと");
+        // 3 後ろでも近距離（6m 以内）の物資は見えているとみなして向かう
+        let near = LootView { id: 3, pos: [100.0, 0.0, -3.0], kind: LootKind::Armor };
+        let out = run(&prof(Personality::Balanced), m_armor, &[], &[near], storm(), &Open);
+        assert!(out.move_dir[1] < -0.99, "近距離の物資へ向かうこと");
     }
 
     #[test]
