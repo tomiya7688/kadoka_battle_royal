@@ -150,7 +150,7 @@ Issue #39 の「未回収・要確認事項」に対応します。数値は `ri
 
 ## 6. オンラインの地形の接続
 
-状態: 設計のみで、未実装です。
+状態: 一部実装（段階1 は実装済み、段階2 は未実装）です。
 
 前提: 段階3の画面への接続（`GameFlow.set_map`、`BrMap.generate(seed, kind)`、`map_kind_from_code`、`MapView.load_map(seed, kind_code)`）は `ccr-ring-screen-wire` ブランチにあります。実装はそのブランチが統合された状態から始めます。
 
@@ -169,6 +169,7 @@ Issue #39 の「未回収・要確認事項」に対応します。数値は `ri
 ### 6.2 実装の段階
 
 1. br_gdext: 番号への逆変換と `map_info` を追加します。辞書にする前の値の組み立ては純粋関数にして、Rust の単体試験を付けます。
+   - 状態: 実装済み（段階1）。`disconnect_server` の後も空の辞書を返します。
 2. scripts: `_advance_join` で `map_info` を読み、空でなければ `_flow.set_map(seed, kind)` を呼びます。空の場合は地形を読み込まず、警告を出して試合は始めます。結合の検査用に、`headless_client.gd` が参加の受理後に `map_info` を出力して確かめる処理も足します。
 
 ### 6.3 検査
