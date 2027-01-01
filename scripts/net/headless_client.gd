@@ -141,6 +141,12 @@ func _process(delta: float) -> bool:
 		_joined = int(_client.get_self_state()["player_id"]) != -1
 		if _joined:
 			print("JOINED name=%s player_id=%d" % [_name, int(_client.get_self_state()["player_id"])])
+			# 参加後の地形の情報（seed と種類）を出す。空の辞書なら MAP none と出す
+			var map_info: Dictionary = _client.map_info()
+			if map_info.is_empty():
+				print("MAP none")
+			else:
+				print("MAP seed=%d kind=%d" % [int(map_info["seed"]), int(map_info["kind"])])
 
 	if _joined:
 		_send_accum += delta
