@@ -50,6 +50,19 @@ const WEAPON_MARKER_RADIUS := 0.5
 
 # 表示用の子ノード（地形・建物・木・岩）をまとめる親ノード
 var _content: Node3D = null
+# 最後に読み込んだ環状道路の配置（BrMap.ring_layout の辞書）。島では空
+var _ring: Dictionary = {}
+
+# {
+#   "責務": { "get_ring": "最後に読み込んだ環状道路の配置を返す（ミニマップに渡すため）" },
+#   "処理": ["_ring をそのまま返す"],
+#   "引数": {},
+#   "戻り値": { "ring": "BrMap.ring_layout の辞書。島・未読込みの時は空の辞書" },
+#   "副作用": {}
+# }
+func get_ring() -> Dictionary:
+	# 環状道路の配置
+	return _ring
 
 # {
 #   "責務": { "load_map": "指定シードと地形の種類の BrMap を読み込み、地形と配置物を作り直す" },
@@ -57,14 +70,15 @@ var _content: Node3D = null
 #     "既存の表示を消す",
 #     "BrMap からデータを取り出す（取得できなければ何もしない）",
 #     "地形・建物・木・岩を作る",
-#     "環状道路なら道路の帯・車・武器の印を作る（島では何もしない）"
+#     "環状道路なら道路の帯・車・武器の印を作る（島では何もしない）",
+#     "環状道路の配置を _ring に保持する（get_ring で取り出す）"
 #   ],
 #   "引数": {
 #     "map_seed": "マップのシード（クライアントとサーバーで同じ値）",
 #     "kind_code": "地形の種類の番号（0 は島、1 は環状道路）。省略時は島"
 #   },
 #   "戻り値": [],
-#   "副作用": { "シーン": "子ノードを作り直す" }
+#   "副作用": { "シーン": "子ノードを作り直す", "_ring": "環状道路の配置を保持する（島・未読込みは空）" }
 # }
 func load_map(map_seed: int, kind_code: int = KIND_ISLAND) -> void:
 	# 前回の表示を消す
@@ -72,11 +86,14 @@ func load_map(map_seed: int, kind_code: int = KIND_ISLAND) -> void:
 		_content.queue_free()
 	_content = Node3D.new()
 	add_child(_content)
+	_ring = {}
 
 	# BrMap からデータを取る（未実装なら空）
 	var data := _fetch_map_data(map_seed, kind_code)
 	if data.is_empty():
 		return
+	# 環状道路の配置を保持する（島では空のまま）
+	_ring = data["ring"]
 
 	# 地形メッシュ
 	var terrain := build_terrain_mesh(data["heights"], data["width"], data["depth"], CELL_SIZE)

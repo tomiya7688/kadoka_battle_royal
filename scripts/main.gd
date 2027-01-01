@@ -16,7 +16,9 @@
 #     "起動引数を読む（--offline、--connect=、--token-file=、--name=、--server は無視して報告）。engine 側と -- の後ろの両方を読む",
 #     "GameSource の種類を決める",
 #     "game.tscn を読み込み、GameFlow に GameSource を渡して試合を始める",
-#     "online は接続し、参加が受理されてから試合を始める。失敗したら画面にエラーを出し、試合を始めない"
+#     "online は接続し、参加が受理されてから試合を始める。失敗したら画面にエラーを出し、試合を始めない",
+#     "offline は地形（MapView）とミニマップを、試合の seed と地形の種類で GameFlow の set_map から作る",
+#     "online は参加が受理された後に map_info を読み、空でなければ set_map で地形を作る（空なら地形を作らず、警告を出して試合は始める）"
 #   ],
 #   "補足": [
 #     "開始画面（menu.tscn、W3-8）は未実装。引数が無い時は暫定でオフライン開始する",
@@ -133,7 +135,7 @@ func _parse_args(args: PackedStringArray) -> void:
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "子ノード": "試合の画面を追加する", "_waiting_join": "online で接続を始めたら真にする" },
+#   "副作用": { "子ノード": "試合の画面（地形・ミニマップを含む）を追加する", "_waiting_join": "online で接続を始めたら真にする" },
 #   "エラー": { "読み込み失敗": "game.tscn を読めない場合は表示して戻る", "online の失敗": "BrNetClient の作成・接続の開始に失敗したら画面に出し、試合を始めない" }
 # }
 func _start_game() -> void:
@@ -160,6 +162,8 @@ func _start_game() -> void:
 	if _mode == "online":
 		_connect_online()
 		return
+	# オフラインは試合と同じ seed・地形の種類で地形とミニマップを作る（online は seed が取れないため作らない）
+	_flow.set_map(OFFLINE_SEED, _map_kind_code)
 	_flow.start_match()
 
 # {
@@ -199,7 +203,8 @@ func make_source(mode: String, seed_value: int = OFFLINE_SEED, kind_code: int = 
 #     "_mode が offline でなければ何もしない（オンラインの再戦は未対応）",
 #     "再戦の回数を1つ増やし、OFFLINE_SEED にその回数を足した seed を作る（毎回違う配置になる）",
 #     "make_source で新しい BrWorld を作り、_source に入れ替える",
-#     "_flow に新しい source を set_source で渡し直し、start_match で降下から始める"
+#     "_flow に新しい source を set_source で渡し直し、新しい seed の地形を set_map で作り直す",
+#     "start_match で降下から始める"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
@@ -221,6 +226,8 @@ func _on_rematch_requested() -> void:
 		return
 	# 新しい source を渡し直し、降下の段階から始める
 	_flow.set_source(_source, _mode)
+	# 新しい seed の地形に作り直す（試合と同じ seed）
+	_flow.set_map(seed_value, _map_kind_code)
 	_flow.start_match()
 
 # {
@@ -255,11 +262,11 @@ func _connect_online() -> void:
 #     "切断されていれば _fail_online で終える",
 #     "接続済みでなければ待つ",
 #     "接続済みで未送信なら join_server に表示名を渡す。送れなければ _fail_online で終える",
-#     "get_self_state の player_id が 0 以上（参加応答を受けた）になったら表示を消し、start_match を呼ぶ"
+#     "get_self_state の player_id が 0 以上（参加応答を受けた）になったら表示を消し、_load_online_map で地形を読み込み、start_match を呼ぶ"
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "通信": "参加要求を送る", "試合": "受理されたら降下から始まる", "_waiting_join・_join_sent": "進み具合を保持する" },
+#   "副作用": { "通信": "参加要求を送る", "試合": "受理されたら地形を読み込んでから降下から始まる", "_waiting_join・_join_sent": "進み具合を保持する" },
 #   "補足": ["サーバーは満員などで参加を断る時に切断するため、切断として扱う"]
 # }
 func _advance_join() -> void:
@@ -280,7 +287,25 @@ func _advance_join() -> void:
 	_waiting_join = false
 	_show_status("")
 	print("参加: name=%s player_id=%d" % [_player_name, int(self_state["player_id"])])
+	_load_online_map()
 	_flow.start_match()
+
+# {
+#   "責務": { "_load_online_map": "参加が受理された後のオンラインの試合の地形を、map_info の seed と種類で読み込む" },
+#   "処理": [
+#     "map_info を読む。空の辞書（参加前・未接続）なら警告を出して戻る（地形は読み込まず、Island の既存の挙動のまま）",
+#     "空でなければ seed と kind を _flow.set_map に渡して地形を作る"
+#   ],
+#   "引数": {},
+#   "戻り値": [],
+#   "副作用": { "画面": "set_map により地形と環状道路の表示が作られる（空の時は作られない）", "標準出力": "空の時に警告を出す" }
+# }
+func _load_online_map() -> void:
+	var map_info: Dictionary = _source.call("map_info")
+	if map_info.is_empty():
+		print("警告: 地形の情報（map_info）が空のため、地形を読み込まずに試合を始めます")
+		return
+	_flow.set_map(int(map_info["seed"]), int(map_info["kind"]))
 
 # {
 #   "責務": { "_fail_online": "online の接続・参加の失敗を画面と標準出力に出し、待ちをやめる" },

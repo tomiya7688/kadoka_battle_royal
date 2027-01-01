@@ -359,7 +359,7 @@ func test_online_sends_input_per_tick() -> void:
 # }
 func test_online_join_before_start() -> void:
 	var src_script := GDScript.new()
-	src_script.source_code = "extends RefCounted\nvar state := 1\nvar player_id := -1\nvar joins := 0\nvar sent := 0\nfunc connection_state() -> int:\n\treturn state\nfunc join_server(_name: String) -> bool:\n\tjoins += 1\n\treturn true\nfunc get_self_state() -> Dictionary:\n\treturn {\"player_id\": player_id}\nfunc send_input(_f: float, _s: float, _y: float, _p: float, _b: int) -> void:\n\tsent += 1\nfunc last_error() -> String:\n\treturn \"test\"\nfunc disconnect_server() -> void:\n\tstate = 0\n"
+	src_script.source_code = "extends RefCounted\nvar state := 1\nvar player_id := -1\nvar joins := 0\nvar sent := 0\nfunc connection_state() -> int:\n\treturn state\nfunc join_server(_name: String) -> bool:\n\tjoins += 1\n\treturn true\nfunc get_self_state() -> Dictionary:\n\treturn {\"player_id\": player_id}\nfunc send_input(_f: float, _s: float, _y: float, _p: float, _b: int) -> void:\n\tsent += 1\nfunc last_error() -> String:\n\treturn \"test\"\nfunc disconnect_server() -> void:\n\tstate = 0\nfunc map_info() -> Dictionary:\n\treturn {}\n"
 	src_script.reload()
 	var main_script = load("res://scripts/main.gd")
 	var src = src_script.new()

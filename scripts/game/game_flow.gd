@@ -22,7 +22,8 @@
 #     "毎フレーム source の take_events を取り出し、eliminated は HUD へ、picked は LootView へ流す（pump_events・dispatch_event）",
 #     "毎フレーム offline の試合の get_self_state を HUD の apply_state に渡す（_refresh_hud）",
 #     "offline は自分の脱落か生存者1人以下、online は自分の脱落イベントか結果の match イベントで結果段階へ移し、ResultView の show_result に結果を渡す（_check_match_end）",
-#     "start_match で source の loot_spots を LootView の show_loot に渡す（_show_initial_loot）"
+#     "start_match で source の loot_spots を LootView の show_loot に渡す（_show_initial_loot）",
+#     "set_map で MapView に地形を読み込み、Minimap に環状道路の配置を渡す。毎フレーム _refresh_hud で Minimap に自分の状態を渡す"
 #   ],
 #   "補足": [
 #     "online の接続と参加要求は main.gd が行い、参加の受理後に start_match が呼ばれる",
@@ -31,6 +32,7 @@
 #     "終了の判定は既存の値だけで行う。offline は get_self_state の alive・alive_count と tick、online は take_events の eliminated・match",
 #     "被弾マーカー（hit で target が自分）は接続済み。dir と自分の yaw が取れた時は方向付き、取れない時は中央の赤い枠",
 #     "未接続: online の初期の拾得物（BrNetClient に loot_spots もマップのシードの取得口も無い）、online の再戦（ボタンは無効のまま）",
+#     "online の地形: main.gd が参加の受理後に map_info の seed と種類で set_map を呼ぶ（map_info が空なら呼ばない）",
 #     "class_name は付けない（テストや scene から res:// パスで読む）"
 #   ]
 # }
@@ -45,6 +47,13 @@ const PHASE_RESULT := 3
 const HUD_SCRIPT := preload("res://scripts/ui/hud.gd")
 # 拾得物の表示のスクリプト
 const LOOT_VIEW_SCRIPT := preload("res://scripts/game/loot_view.gd")
+# 地形の表示のスクリプト（BrMap から地形・建物・環状道路を作る）
+const MAP_VIEW_SCRIPT := preload("res://scripts/game/map_view.gd")
+# ミニマップのスクリプト（島の枠・安全地帯・自分・環状道路を描く）
+const MINIMAP_SCRIPT := preload("res://scripts/ui/minimap.gd")
+# ミニマップの一辺の大きさ（px）と画面の端からの余白（px）
+const MINIMAP_SIZE := 200.0
+const MINIMAP_MARGIN := 20.0
 # 自分の入力を集める PlayerInput のシーン（視点と入力辞書を作る）
 const PLAYER_SCENE := preload("res://scenes/player.tscn")
 # 入力の補助（make_input を静的に使う）
@@ -81,6 +90,10 @@ var _mode: String = "offline"
 var _hud: Control = null
 # 拾得物の箱の表示（build_views で作る）
 var _loot_view: Node3D = null
+# 地形の表示（build_views で作る。set_map で読み込む）
+var _map_view: Node3D = null
+# ミニマップ（build_views で作る。set_map と _refresh_hud で値を渡す）
+var _minimap: Control = null
 # 自分の入力を集める PlayerInput（build_views で作る）
 var _input_source: Node = null
 # 結果画面（build_views で作る。result.gd の show_result で結果を出す）
@@ -159,6 +172,27 @@ func _show_initial_loot() -> void:
 	if _loot_view == null or _source == null or not _source.has_method("loot_spots"):
 		return
 	_loot_view.show_loot(_source.call("loot_spots"))
+
+# {
+#   "責務": { "set_map": "指定のシードと地形の種類で地形を読み込み、ミニマップに環状道路の配置を渡す" },
+#   "処理": [
+#     "MapView が無ければ（build_views 前など）何もしない",
+#     "MapView の load_map に seed と種類を渡して地形を作り直す",
+#     "MapView の get_ring の結果を Minimap の set_ring に渡す（島では空で環状道路を消す）"
+#   ],
+#   "引数": {
+#     "map_seed": "地形のシード（試合の seed と同じ値）",
+#     "kind_code": "地形の種類の番号（0 は島、1 は環状道路）"
+#   },
+#   "戻り値": [],
+#   "副作用": { "MapView": "地形の子ノードを作り直す", "Minimap": "環状道路の表示値を更新する" }
+# }
+func set_map(map_seed: int, kind_code: int) -> void:
+	if _map_view == null:
+		return
+	_map_view.call("load_map", map_seed, kind_code)
+	if _minimap != null:
+		_minimap.call("set_ring", _map_view.call("get_ring"))
 
 # {
 #   "責務": { "begin_search": "降下の後、探索の段階へ進める" },
@@ -262,10 +296,12 @@ func _ready() -> void:
 	build_views()
 
 # {
-#   "責務": { "build_views": "試合の画面に HUD・LootView・PlayerInput を作って追加する（作成済みなら何もしない）" },
+#   "責務": { "build_views": "試合の画面に HUD・MapView・Minimap・LootView・PlayerInput を作って追加する（作成済みなら何もしない）" },
 #   "処理": [
 #     "_hud が既にあれば何もしない",
 #     "CanvasLayer を作り、その下に画面全体の HUD を置く（マウス入力は通さない）",
+#     "MapView を作って子ノードにする（地形は set_map で読み込む）",
+#     "Minimap を CanvasLayer の右下に置く（マウス入力は通さない）",
 #     "LootView を作って子ノードにする",
 #     "player.tscn を読み、PlayerInput を子ノードにする（視点と入力の収集）",
 #     "result.tscn を読み、隠した状態で CanvasLayer に入れる（結果段階で表示する）"
@@ -275,9 +311,11 @@ func _ready() -> void:
 #   "副作用": {
 #     "_hud": "HUD を作って保持する",
 #     "_loot_view": "LootView を作って保持する",
+#     "_map_view": "MapView を作って保持する",
+#     "_minimap": "Minimap を作って保持する",
 #     "_input_source": "PlayerInput を作って保持する",
 #     "_result_view": "結果画面を作って保持する（最初は非表示）",
-#     "子ノード": "CanvasLayer・LootView・PlayerInput を追加する"
+#     "子ノード": "CanvasLayer・MapView・LootView・PlayerInput を追加する"
 #   }
 # }
 func build_views() -> void:
@@ -291,6 +329,18 @@ func build_views() -> void:
 	_hud.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_hud)
+	# 地形の表示（地形の読み込みは set_map で行う）
+	_map_view = MAP_VIEW_SCRIPT.new()
+	add_child(_map_view)
+	# ミニマップを右下に置く（マウス操作は受け取らない）
+	_minimap = MINIMAP_SCRIPT.new()
+	_minimap.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_minimap.offset_left = -MINIMAP_SIZE - MINIMAP_MARGIN
+	_minimap.offset_top = -MINIMAP_SIZE - MINIMAP_MARGIN
+	_minimap.offset_right = -MINIMAP_MARGIN
+	_minimap.offset_bottom = -MINIMAP_MARGIN
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(_minimap)
 	_loot_view = LOOT_VIEW_SCRIPT.new()
 	add_child(_loot_view)
 	# 自分の入力と視点を作る（キー・マウスは PlayerInput が溜める）
@@ -529,7 +579,7 @@ func _match_seconds() -> float:
 #   ],
 #   "引数": {},
 #   "戻り値": [],
-#   "副作用": { "HUD": "表示する自分の状態が更新される" },
+#   "副作用": { "HUD": "表示する自分の状態が更新される", "Minimap": "自分の位置と向きが更新される" },
 #   "補足": ["offline（BrWorld）も online（BrNetClient）も get_self_state を持つため、どちらの source でも渡す"]
 # }
 func _refresh_hud() -> void:
@@ -537,7 +587,11 @@ func _refresh_hud() -> void:
 		return
 	if not _source.has_method("get_self_state"):
 		return
-	_hud.apply_state(_source.call("get_self_state"))
+	var state: Dictionary = _source.call("get_self_state")
+	_hud.apply_state(state)
+	# ミニマップにも自分の位置と向きを渡す（作られていれば）
+	if _minimap != null:
+		_minimap.call("apply_state", state)
 
 # {
 #   "責務": { "pump_events": "GameSource の take_events を1回呼び、取り出したイベントを順に振り分け、自分の脱落の順位を受け取る" },
